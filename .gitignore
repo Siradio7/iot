@@ -10,3 +10,6 @@ wifi_secrets.h
 
 # Notes de travail avec Claude (locales)
 CLAUDE.md
+
+# Client Python MQTT : environnement virtuel local
+mqtt_python/.venv/

@@ -3,6 +3,7 @@
 #include "config.h"
 #include "manual_control.h"
 #include "reporting.h"
+#include "mqtt_reporting.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -66,6 +67,12 @@ static String processor(const String& var) {
     if (var == "PRT_IP") return reporting_ip();
     if (var == "PRT_PORT") return String(reporting_port());
     if (var == "PRT_T") return String(reporting_period());
+
+    if (var == "MQTT_BROKER") return mqtt_reporting_broker();
+    if (var == "MQTT_PORT") return String(mqtt_reporting_port());
+    if (var == "MQTT_TOPIC") return mqtt_reporting_topic();
+    if (var == "MQTT_T") return String(mqtt_reporting_period());
+    if (var == "MQTT_STATE") return mqtt_reporting_connected() ? "connecté" : "non connecté";
 
     return String();
 }
@@ -231,6 +238,50 @@ static void handle_target(AsyncWebServerRequest* request) {
     send_page(request);
 }
 
+// Texte non vide fait uniquement de chiffres (atol renverrait 0 pour un texte non numerique)
+static bool all_digits(const String& text) {
+    if (text.length() == 0) {
+        return false;
+    }
+
+    for (size_t i = 0; i < text.length(); i++) {
+        if (!isDigit(text[i])) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// POST /targetmqtt (formulaire de la page) : broker, port, topic, sp.
+// Le handler ne fait que memoriser la cible : la (re)connexion au broker et les
+// publications sont faites par loop() (PubSubClient est synchrone et bloquant).
+static void handle_targetmqtt(AsyncWebServerRequest* request) {
+    if (!(request->hasArg("broker") && request->hasArg("port") && request->hasArg("topic") && request->hasArg("sp"))) {
+        request->send(400, "text/plain", "Parametres attendus : broker, port, topic, sp");
+        return;
+    }
+
+    String broker = request->arg("broker");
+    String port = request->arg("port");
+    String topic = request->arg("topic");
+    String sp = request->arg("sp");
+
+    broker.trim();
+    port.trim();
+    topic.trim();
+    sp.trim();
+
+    if (!all_digits(port) || !all_digits(sp)
+        || !mqtt_reporting_set_target(broker, port.toInt(), topic, sp.toInt())) {
+        request->send(400, "text/plain",
+                      "broker (nom ou IP), port (1 a 65535), topic (sans + ni #) et sp (secondes, 0 = arret) invalides");
+        return;
+    }
+
+    send_page(request);
+}
+
 void http_server_init() {
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("Serveur HTTP non demarre : pas de WiFi");
@@ -248,6 +299,7 @@ void http_server_init() {
     server.on("/value", HTTP_GET, handle_value);
     server.on("/set", HTTP_GET, handle_set);
     server.on("/target", HTTP_POST, handle_target);
+    server.on("/targetmqtt", HTTP_POST, handle_targetmqtt);
 
     // Toute autre route : 404
     server.onNotFound([](AsyncWebServerRequest* request) {

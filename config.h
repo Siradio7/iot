@@ -77,4 +77,16 @@
 #define REPORT_SP          0
 #define REPORT_TIMEOUT     1500         // ms : delai maximum d'une requete POST (loop bloquee pendant ce temps)
 
+// Reporting periodique en MQTT (publication du meme statut JSON sur un topic) :
+// valeurs au demarrage, modifiables depuis la page d'administration (POST /targetmqtt).
+// sp = periode en secondes, 0 = pas de reporting. "" = aucun broker choisi.
+#define MQTT_BROKER           ""
+#define MQTT_PORT             1883
+#define MQTT_TOPIC            "uca/iot/master"
+#define MQTT_SP               0
+#define MQTT_BROKER_MAX       64        // caracteres maximum du nom du broker (avec le '\0')
+#define MQTT_TOPIC_MAX        128       // caracteres maximum du topic (avec le '\0')
+#define MQTT_BUFFER_SIZE      1024      // octets : message MQTT complet (en-tete + topic + JSON ~450 o)
+#define MQTT_RECONNECT_PERIOD 5000      // ms entre deux essais de connexion au broker
+
 #endif

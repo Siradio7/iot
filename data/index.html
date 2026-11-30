@@ -63,6 +63,19 @@
     <input type="submit" value="Changer le serveur de reporting">
   </form>
 
+  <h3>Reporting MQTT vers (état : %MQTT_STATE%)</h3>
+  <form action="/targetmqtt" method="post">
+    <label for="broker">Broker (nom ou adresse IP) :</label>
+    <input type="text" id="broker" name="broker" placeholder="test.mosquitto.org" value="%MQTT_BROKER%"><br>
+    <label for="mqttport">Port :</label>
+    <input type="text" id="mqttport" name="port" placeholder="1883" value="%MQTT_PORT%"><br>
+    <label for="topic">Topic :</label>
+    <input type="text" id="topic" name="topic" placeholder="uca/iot/master" value="%MQTT_TOPIC%"><br>
+    <label for="mqttsp">Période de publication (secondes, 0 = arrêt) :</label>
+    <input type="text" id="mqttsp" name="sp" placeholder="10" value="%MQTT_T%"><br>
+    <input type="submit" value="Changer le reporting MQTT">
+  </form>
+
   <p class="help">API : <code>/value?temperature&amp;light</code> ·
      <code>/set?cool=on</code> · <code>/set?lt=22&amp;ht=25</code></p>
 

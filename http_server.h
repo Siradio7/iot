@@ -3,6 +3,7 @@
 //   GET  /                         page d'administration (data/index.html, placeholders %...%)
 //   GET  /esp.css                  feuille de style de la page
 //   POST /target  ip, port, sp     choisit le serveur de reporting et la periode (0 = arret)
+//   POST /targetmqtt broker, port, topic, sp   choisit le broker et le topic du reporting MQTT (sp 0 = arret)
 //   GET  /value?temperature&light  valeurs demandees en JSON (temperature, light, fire, ht, lt)
 //   GET  /set?cool=on&lt=22         positionne la regulation (cool, heat : on/off/auto ; lt, ht : seuils)
 //

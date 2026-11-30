@@ -167,11 +167,14 @@ iot/
 ├── wifi_utils.h/.cpp        connexion WiFi (wificonnect_multi du cours)
 ├── http_server.h/.cpp       serveur HTTP asynchrone : page d'administration et API
 ├── reporting.h/.cpp         reporting périodique : POST /esp?mac=... vers Node-RED
+├── mqtt_reporting.h/.cpp    reporting périodique en MQTT : publication du statut sur un topic
 ├── manual_control.h/.cpp    forçage manuel chauffage / climatisation (/set)
 ├── wifi_secrets.example.h   modèle du fichier local wifi_secrets.h (mot de passe WiFi, ignoré par Git)
 ├── data/                    fichiers envoyés dans la mémoire flash de l'ESP (LittleFS)
 │   ├── index.html           page d'administration (placeholders %...%)
 │   └── esp.css
+├── mqtt_full/               exemple MQTT du TP (sketch autonome, compilé à part)
+├── mqtt_python/             client MQTT en Python (paho-mqtt)
 ├── validator/               validateur JSON (Node.js, Ajv)
 │   ├── schema.json
 │   ├── validator.js
@@ -222,8 +225,9 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 | `make_json` | Construction du statut JSON du cours avec ArduinoJson. |
 | `command` | Lecture non bloquante des commandes JSON reçues sur le port série et application des seuils. |
 | `littlefs_utils` | Montage de LittleFS et liste des fichiers présents (fonction `listDir` de l'exemple Espressif). |
-| `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `GET /value`, `GET /set`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
+| `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
 | `reporting` | Cible du reporting (ip, port, période) et envoi du `POST /esp?mac=...` depuis `loop()`. |
+| `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. |
 | `manual_control` | Forçage `on` / `off` / `auto` du chauffage et de la climatisation. |
 | `wifi_utils` | Connexion WiFi au meilleur point d'accès connu (`wificonnect_multi` du cours) et affichage de son état. |
 
@@ -252,6 +256,7 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 
 - Arduino IDE 2.x et le paquet **esp32 by Espressif Systems**, version 3.x (le code utilise l'API PWM `ledcAttach` du core ESP32 3.x).
 - Bibliothèques Arduino : `OneWire`, `DallasTemperature`, `Adafruit NeoPixel` et `ArduinoJson` version 7.
+- MQTT : `PubSubClient` (Nick O'Leary), depuis le gestionnaire de bibliothèques.
 - Serveur HTTP : `ESPAsyncWebServer` et `AsyncTCP` (organisation [ESP32Async](https://github.com/ESP32Async), à installer depuis les archives GitHub dans `~/Documents/Arduino/libraries`, puis rouvrir l'IDE). `HTTPClient` est fourni avec le paquet ESP32.
 - Une carte ESP32 compatible avec les GPIO déclarés dans `pins.h`.
 
@@ -367,6 +372,48 @@ curl -v -H "Content-type: application/json" -d @validator/examples/valid_esp.jso
 ```
 
 Le reporting HTTP et le lien série (bridge) alimentent le même dashboard ; avec les deux actifs, les widgets reçoivent les deux flux.
+
+### Reporting MQTT (TP MQTT)
+
+Avec MQTT, l'ESP n'envoie plus son statut **à** un serveur : il le **publie** sur un *topic*, et le **broker** le fait suivre à tous les clients abonnés à ce topic (Node-RED, une console `mosquitto_sub`, d'autres ESP...). L'ESP, Node-RED et la console sont tous des **clients** ; seul le broker est serveur.
+
+**Broker local.** Le réseau de l'école bloque le port 1883 vers Internet (`test.mosquitto.org` injoignable) : on utilise Mosquitto sur le Mac.
+
+```bash
+brew install mosquitto
+brew services start mosquitto
+```
+
+Configuration (équivalent macOS de `/etc/mosquitto/` du TP) : `/opt/homebrew/etc/mosquitto/mosquitto.conf` (persistance, logs, `include_dir`) et `/opt/homebrew/etc/mosquitto/conf.d/gm.conf` (`listener 1883` sur toutes les interfaces, `allow_anonymous true`). Après une modification : `brew services restart mosquitto`.
+
+**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (**adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic` (`uca/iot/master`), `sp` (période en secondes, `0` = arrêt). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs).
+
+Points d'attention :
+
+- **Taille du message** : le statut fait environ 450 octets, plus que les 256 octets par défaut de PubSubClient ; le tampon est porté à 1024 octets (`MQTT_BUFFER_SIZE`), sinon la publication échoue sans bruit.
+- **clientId unique** (`ESP32-<adresse MAC>`) : deux clients avec le même identifiant se déconnectent mutuellement.
+- **`setServer()` garde le pointeur** vers le nom du broker sans le copier : il est stocké dans un tableau statique.
+- PubSubClient publie uniquement en QoS 0.
+
+**Côté Node-RED** (groupe « Réception MQTT ») : `mqtt in` (topic `uca/iot/master/#`, broker du prof `10.0.1.69:1883`) → `json` → debug (« JSON reçu en MQTT ») et `Extraction statut`. Pour utiliser le Mosquitto du Mac à la place, mettre `host.docker.internal` comme adresse du broker (c'est le Mac vu depuis le conteneur Docker). Avec `#`, les statuts de **tous** les groupes arrivent dans le flow (une flotte d'objets) ; pour n'afficher que notre ESP sur le dashboard, s'abonner à `uca/iot/master/gr_f`.
+
+Tests depuis le Mac (remplacer `192.168.1.100` par l'IP de l'ESP et `10.18.174.38` par celle du Mac, `ipconfig getifaddr en0`) :
+
+```bash
+mosquitto_sub -h localhost -t "uca/#" -v                                     # écoute les publications
+curl -d "broker=10.18.174.38&port=1883&topic=uca/iot/master&sp=10" http://192.168.1.100/targetmqtt
+mosquitto_pub -h localhost -t uca/iot/master -f validator/examples/valid_esp.json   # simule l'ESP
+mosquitto_sub -h localhost -v -t '$SYS/broker/clients/#'                    # clients connectés au broker
+```
+
+**Exemple du TP** (`mqtt_full/`, sketch autonome à ouvrir à part) : publie la température sur `uca/M1/iot/temp` et pilote la LED (GPIO 2) depuis `uca/M1/iot/led` (`mosquitto_pub -h localhost -t uca/M1/iot/led -m on`). Il a besoin de son propre `mqtt_full/wifi_secrets.h` (copie de celui du projet).
+
+**Client Python** (`mqtt_python/client.py`, paho-mqtt 2.x) :
+
+```bash
+python3 -m venv mqtt_python/.venv && mqtt_python/.venv/bin/pip install paho-mqtt
+mqtt_python/.venv/bin/python mqtt_python/client.py --topic uca/iot/master --count 0
+```
 
 ### JSON envoyé par l'ESP
 
