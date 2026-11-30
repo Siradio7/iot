@@ -1,6 +1,7 @@
 // Point d'entree du firmware : initialisation des modules puis boucle de regulation.
 // Chaque PERIODE_MESURE : lecture des capteurs, decision, commande des actionneurs
-// et envoi d'une ligne JSON sur le port serie (lue par esp32-bridge puis Node-RED).
+// et envoi d'une ligne JSON sur le port serie (lue par esp32-bridge puis Node-RED),
+// en HTTP (reporting) et en MQTT (mqtt_reporting).
 
 #include "config.h"
 #include "sensor_data.h"
@@ -14,6 +15,7 @@
 #include "wifi_utils.h"
 #include "http_server.h"
 #include "reporting.h"
+#include "mqtt_reporting.h"
 #include "manual_control.h"
 
 EtatRegulation etatCourant = REPOS;  // conserve d'une mesure a l'autre pour l'hysteresis
@@ -42,6 +44,7 @@ void setup() {
     fan_init();
     led_strip_init();
     reporting_init();
+    mqtt_reporting_init();
 
     // Serveur HTTP : page d'administration et API (necessite LittleFS et le WiFi)
     http_server_init();
@@ -51,6 +54,10 @@ void loop() {
     // Commandes du dashboard : lues a chaque tour, avant l'attente de la periode,
     // pour ne perdre aucun caractere recu
     command_process();
+
+    // Client MQTT : nouvelle cible, (re)connexion, keepalive. A chaque tour,
+    // pas seulement a chaque mesure, sinon le broker finit par nous deconnecter.
+    mqtt_reporting_loop();
 
     // Cadence de mesure non bloquante (pas de delay)
     if (millis() - dernierePrise < PERIODE_MESURE) {
@@ -121,5 +128,12 @@ void loop() {
         String body;
         serializeJson(status, body);
         reporting_send(body);
+    }
+
+    // Meme statut, publie en MQTT sur le topic choisi dans la page d'administration
+    if (mqtt_reporting_due()) {
+        String body;
+        serializeJson(status, body);
+        mqtt_reporting_send(body);
     }
 }

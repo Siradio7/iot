@@ -1,0 +1,212 @@
+#include "mqtt_reporting.h"
+
+#include "config.h"
+
+#include <WiFi.h>
+#include <PubSubClient.h>
+
+static WiFiClient espClient;              // lien TCP utilise par le client MQTT
+static PubSubClient mqttclient(espClient);
+
+// Cible demandee par le formulaire (ecrite par le handler HTTP, tache reseau)...
+static portMUX_TYPE targetMux = portMUX_INITIALIZER_UNLOCKED;
+static char pendingBroker[MQTT_BROKER_MAX] = MQTT_BROKER;
+static int pendingPort = MQTT_PORT;
+static char pendingTopic[MQTT_TOPIC_MAX] = MQTT_TOPIC;
+static int pendingPeriod = MQTT_SP;
+static bool targetChanged = true;         // applique la cible de config.h au premier tour
+
+// ...et cible utilisee par loop(). setServer() garde le POINTEUR vers le nom du
+// broker sans copier la chaine : activeBroker doit donc rester valide (statique).
+static char activeBroker[MQTT_BROKER_MAX] = "";
+static int activePort = MQTT_PORT;
+static char activeTopic[MQTT_TOPIC_MAX] = "";
+static int activePeriod = 0;
+
+static bool sendNow = false;              // premiere publication immediate apres un changement
+static unsigned long lastSend = 0;
+static unsigned long lastConnectTry = 0;
+static bool connectTried = false;
+
+// Texte imprimable sans espace : nom d'hote ou adresse IP
+static bool valid_broker(const String& broker) {
+    if (broker.length() == 0 || broker.length() >= MQTT_BROKER_MAX) {
+        return false;
+    }
+
+    for (size_t i = 0; i < broker.length(); i++) {
+        char c = broker[i];
+
+        if (!(isAlphaNumeric(c) || c == '.' || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// On publie sur un topic precis : les jokers + et # ne servent qu'a l'abonnement
+static bool valid_topic(const String& topic) {
+    if (topic.length() == 0 || topic.length() >= MQTT_TOPIC_MAX) {
+        return false;
+    }
+
+    for (size_t i = 0; i < topic.length(); i++) {
+        char c = topic[i];
+
+        if (c == '+' || c == '#' || c < ' ') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void mqtt_reporting_init() {
+    // Le statut JSON fait ~450 octets : bien plus que les 256 octets par defaut
+    // de PubSubClient (en-tete et topic compris). Sans ceci, publish() echoue.
+    mqttclient.setBufferSize(MQTT_BUFFER_SIZE);
+    lastSend = millis();
+}
+
+bool mqtt_reporting_set_target(const String& broker, long port, const String& topic, long sp) {
+    if (!valid_broker(broker) || !valid_topic(topic) || port < 1 || port > 65535 || sp < 0) {
+        return false;
+    }
+
+    // Copie atomique vis-a-vis de loop() (qui tourne sur un autre coeur)
+    portENTER_CRITICAL(&targetMux);
+    strlcpy(pendingBroker, broker.c_str(), sizeof(pendingBroker));
+    pendingPort = (int)port;
+    strlcpy(pendingTopic, topic.c_str(), sizeof(pendingTopic));
+    pendingPeriod = (int)sp;
+    targetChanged = true;
+    portEXIT_CRITICAL(&targetMux);
+
+    return true;
+}
+
+String mqtt_reporting_broker() {
+    portENTER_CRITICAL(&targetMux);
+    String broker(pendingBroker);
+    portEXIT_CRITICAL(&targetMux);
+
+    return broker;
+}
+
+int mqtt_reporting_port() {
+    return pendingPort;
+}
+
+String mqtt_reporting_topic() {
+    portENTER_CRITICAL(&targetMux);
+    String topic(pendingTopic);
+    portEXIT_CRITICAL(&targetMux);
+
+    return topic;
+}
+
+int mqtt_reporting_period() {
+    return pendingPeriod;
+}
+
+bool mqtt_reporting_connected() {
+    return mqttclient.connected();
+}
+
+// Nouvelle cible demandee : on quitte l'ancien broker et on reprend la connexion de zero
+static void apply_new_target() {
+    portENTER_CRITICAL(&targetMux);
+    bool changed = targetChanged;
+
+    if (changed) {
+        strlcpy(activeBroker, pendingBroker, sizeof(activeBroker));
+        activePort = pendingPort;
+        strlcpy(activeTopic, pendingTopic, sizeof(activeTopic));
+        activePeriod = pendingPeriod;
+        targetChanged = false;
+    }
+    portEXIT_CRITICAL(&targetMux);
+
+    if (!changed) {
+        return;
+    }
+
+    if (mqttclient.connected()) {
+        mqttclient.disconnect();
+    }
+
+    mqttclient.setServer(activeBroker, activePort);   // associe le broker SANS se connecter
+    connectTried = false;                              // essai de connexion immediat
+    sendNow = (activePeriod > 0);
+
+    if (activePeriod > 0 && activeBroker[0] != '\0') {
+        Serial.printf("Reporting MQTT : %s:%d topic %s toutes les %d s\n",
+                      activeBroker, activePort, activeTopic, activePeriod);
+    } else {
+        Serial.println("Reporting MQTT : arrete");
+    }
+}
+
+// Connexion au broker, non bloquante entre deux essais. connect() lui-meme peut
+// bloquer quelques secondes si le broker ne repond pas (resolution DNS, TCP).
+static void connect_if_needed() {
+    if (mqttclient.connected() || activePeriod <= 0 || activeBroker[0] == '\0') {
+        return;
+    }
+
+    if (connectTried && millis() - lastConnectTry < MQTT_RECONNECT_PERIOD) {
+        return;
+    }
+
+    connectTried = true;
+    lastConnectTry = millis();
+
+    // clientId UNIQUE sur le broker : sinon le broker deconnecte l'autre client
+    // qui utilise le meme identifiant
+    String clientId = "ESP32-" + WiFi.macAddress();
+
+    // Pas de user / mot de passe : broker anonyme (allow_anonymous true)
+    if (mqttclient.connect(clientId.c_str())) {
+        Serial.printf("MQTT connecte a %s:%d (clientId %s)\n", activeBroker, activePort, clientId.c_str());
+        // Pas d'abonnement pour l'instant : l'ESP ne fait que publier son statut.
+        // Un abonnement se ferait ICI, pour etre refait a chaque reconnexion.
+    } else {
+        // -4 timeout, -2 connexion TCP impossible, 2 clientId refuse, 5 non autorise
+        Serial.printf("MQTT : connexion a %s:%d impossible (rc=%d), nouvel essai dans %d s\n",
+                      activeBroker, activePort, mqttclient.state(), MQTT_RECONNECT_PERIOD / 1000);
+    }
+}
+
+void mqtt_reporting_loop() {
+    apply_new_target();
+
+    if (WiFi.status() != WL_CONNECTED) {
+        return;
+    }
+
+    connect_if_needed();
+
+    // Traite les evenements MQTT (keepalive, messages entrants) : a chaque tour
+    mqttclient.loop();
+}
+
+bool mqtt_reporting_due() {
+    if (activePeriod <= 0 || !mqttclient.connected()) {
+        return false;
+    }
+
+    return sendNow || (millis() - lastSend >= (unsigned long)activePeriod * 1000UL);
+}
+
+void mqtt_reporting_send(const String& body) {
+    sendNow = false;
+    lastSend = millis();
+
+    if (mqttclient.publish(activeTopic, body.c_str())) {
+        Serial.printf("Reporting MQTT : %u octets publies sur %s\n", body.length(), activeTopic);
+    } else {
+        Serial.printf("Reporting MQTT : publication de %u octets sur %s impossible (tampon %d octets)\n",
+                      body.length(), activeTopic, MQTT_BUFFER_SIZE);
+    }
+}
