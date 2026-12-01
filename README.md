@@ -13,6 +13,11 @@ L'ESP32 mesure la température et la luminosité, pilote un chauffage, une clima
 ```text
 ESP32 ──USB série──▶ esp32-bridge (Mac) ──TCP 5001──▶ Node-RED (Docker) ──▶ tableau de bord
       ◀─────────────────────────────────────────────────── seuils (curseurs)
+
+ESP32 ──WiFi, HTTP POST /esp (reporting)──────────────▶ Node-RED
+ESP32 ──WiFi, MQTT uca/iot/piscine──▶ broker ──▶ Node-RED (carte des piscines), autres ESP (hotspot),
+                                             └─▶ serveur anti-triche (mqtt_python/surveillance.py)
+navigateur / curl ──HTTP──▶ ESP32 (page d'administration, API /value, /set, /gps)
 ```
 
 Sommaire :
@@ -30,16 +35,18 @@ Sommaire :
 
 Prérequis : Arduino IDE 2 avec le support ESP32 et les bibliothèques (voir [Prérequis firmware](#prérequis-firmware)), Docker Desktop démarré, Node.js 20 ou plus récent.
 
-1. **Téléverser le firmware** : ouvrir `iot.ino` dans Arduino IDE, choisir la carte et le port, cliquer sur **Téléverser**.
-2. **Fermer le moniteur série** d'Arduino IDE : un seul programme peut utiliser le port USB à la fois.
-3. **Lancer Node-RED**, depuis la racine du dépôt :
+1. **WiFi** : copier `wifi_secrets.example.h` en `wifi_secrets.h` et y mettre le SSID et le mot de passe de son point d'accès (WiFi **2,4 GHz**, par exemple un partage de connexion). Sans ce fichier, l'ESP ne connaît que les points d'accès du cours (voir [Connexion WiFi](#connexion-wifi)).
+2. **Envoyer la page d'administration** dans la mémoire flash de l'ESP : ⌘⇧P → **Upload LittleFS to Pico/ESP8266/ESP32** (voir [Fichiers en mémoire flash](#fichiers-en-mémoire-flash-littlefs)). Sans cette étape, pas de page, donc pas de formulaire de reporting HTTP ni MQTT. À refaire après chaque modification de `data/`.
+3. **Téléverser le firmware** : ouvrir `iot.ino` dans Arduino IDE, choisir la carte et le port, cliquer sur **Téléverser**.
+4. **Fermer le moniteur série** d'Arduino IDE : un seul programme peut utiliser le port USB à la fois.
+5. **Lancer Node-RED**, depuis la racine du dépôt. Pour la carte des piscines, créer d'abord `nodered/.env` avec l'adresse du broker MQTT (`MQTT_BROKER=test.mosquitto.org` avec Internet, en salle celle de l'enseignant) :
 
     ```bash
     cd nodered
     docker compose up -d --build
     ```
 
-4. **Lancer le bridge**, dans un autre terminal, depuis la racine du dépôt :
+6. **Lancer le bridge**, dans un autre terminal, depuis la racine du dépôt :
 
     ```bash
     cd esp32-bridge
@@ -49,9 +56,11 @@ Prérequis : Arduino IDE 2 avec le support ESP32 et les bibliothèques (voir [Pr
 
     Le port série par défaut est `/dev/cu.usbserial-0001`. S'il est différent (voir `ls /dev/cu.*`), le définir dans `esp32-bridge/.env` (voir [Lancer le bridge](#lancer-le-bridge-sérietcp)).
 
-5. **Ouvrir le tableau de bord** : <http://localhost:1880/ui> (éditeur Node-RED : <http://localhost:1880>).
+7. **Ouvrir le tableau de bord** : <http://localhost:1880/ui> (éditeur Node-RED : <http://localhost:1880>).
 
 Le terminal du bridge doit afficher `ESP32 connecté`, puis `Node-RED connecté`, puis une ligne `ESP32 → {"status":...}` par seconde. Le tableau de bord se remplit en quelques secondes.
+
+**Carte des piscines (MQTT)** : ouvrir la page de l'ESP (`http://<IP_ESP>/`, IP affichée au démarrage dans le moniteur série), saisir le broker dans le formulaire « Reporting MQTT » (aucun broker par défaut), puis ouvrir l'onglet « Tab of Swimming Pools » du tableau de bord (menu ☰). Le détail est dans le [guide de test, partie 8](#8-piscines--carte-position-hotspot-anti-triche-tp-géolocalisation).
 
 ## Guide de test (critères d'évaluation)
 
@@ -61,7 +70,7 @@ Ce guide reprend la grille d'évaluation, critère par critère. Il suppose que 
 
 | Observation | Où |
 | --- | --- |
-| LEDs de la carte | LED rouge (GPIO 21, radiateur), LED verte (GPIO 19, clim), LED intégrée bleue (GPIO 2, incendie), bande de 5 LEDs (GPIO 13), ventilateur (GPIO 27) |
+| LEDs de la carte | LED rouge (GPIO 21, radiateur), LED verte (GPIO 19, clim), LED intégrée bleue (GPIO 2, incendie ou hotspot), bande de 5 LEDs (GPIO 13), ventilateur (GPIO 27) |
 | JSON brut envoyé chaque seconde | terminal du bridge : lignes `ESP32 → {...}` |
 | Tableau de bord | <http://localhost:1880/ui> |
 
@@ -126,7 +135,7 @@ La lampe doit éclairer plus fort que la lumière ambiante : en plein soleil, fa
 | Test | Attendu |
 | --- | --- |
 | Lire une ligne `ESP32 → {...}` dans le terminal du bridge | une ligne JSON par seconde au format du cours (voir [JSON envoyé](#json-envoyé-par-lesp)), construite avec ArduinoJson dans `make_json.cpp` |
-| `cd validator && npm ci && npm test` | `Tous les tests passent.` : 2 JSON valides acceptés, 11 JSON non conformes refusés avec la raison |
+| `cd validator && npm ci && npm test` | `Tous les tests passent.` : 2 JSON valides acceptés, 12 JSON non conformes refusés avec la raison |
 | Copier une ligne réelle (sans `ESP32 → `) dans un fichier, puis `node validate.js chemin/fichier.json` dans `validator/` | `✅ ... : VALIDE` |
 | Valider n'importe quel autre fichier JSON | `✅ VALIDE` ou `❌ NON VALIDE` avec la liste des erreurs ; aucun plantage (fichier absent, vide, mal formé) |
 
@@ -148,7 +157,13 @@ Test du retour vers l'ESP sans Node-RED : bridge arrêté, moniteur série d'Ard
 
 ### 8. Piscines : carte, position, hotspot, anti-triche (TP géolocalisation)
 
-Préparation : Mac et ESP sur le même réseau que le broker (en salle, WiFi `IOT` et broker de l'enseignant), `MQTT_BROKER` réglé dans `nodered/.env`, Node-RED relancé (`docker compose up -d`), broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP (aucun broker par défaut).
+Préparation :
+
+- Mac et ESP sur un réseau d'où le broker est joignable (en salle, WiFi `IOT` et broker de l'enseignant ; avec Internet, `test.mosquitto.org`) ;
+- page de l'ESP envoyée par **Upload LittleFS** puis firmware téléversé (voir [Démarrage rapide](#démarrage-rapide-macos)) ;
+- `MQTT_BROKER` réglé dans `nodered/.env`, puis `docker compose up -d` dans `nodered/` (indispensable après chaque modification de `.env`) ;
+- broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP (aucun broker par défaut ; à refaire après chaque redémarrage de l'ESP) ;
+- pour le serveur anti-triche : environnement Python créé une fois (voir [Surveillance anti-triche](#surveillance-anti-triche-du-hotspot)).
 
 | Test | Attendu |
 | --- | --- |
@@ -223,7 +238,7 @@ Les GPIO sont définis dans `pins.h`. Adapter ces valeurs si le montage diffère
 | LED chauffage / radiateur (rouge) | 21 | Sortie logique, utiliser une résistance avec une LED |
 | Commande PWM du ventilateur | 27 | GPIO de commande uniquement ; piloter le moteur avec un étage de puissance adapté |
 | Bande NeoPixel (5 LED) | 13 | Alimentation adaptée à la bande et masse commune avec l'ESP32 |
-| LED d'alerte incendie (LED 2, bleue intégrée) | 2 | Le comportement au démarrage dépend de la carte |
+| LED 2 (bleue intégrée) : alerte incendie **ou** hotspot | 2 | Allumée en cas d'incendie ou si la piscine est un hotspot ; le comportement au démarrage dépend de la carte |
 
 Ne branchez pas directement un moteur, un radiateur ou un appareil secteur sur un GPIO. Utilisez des drivers et alimentations adaptés, reliez les masses lorsque le montage le requiert et vérifiez les tensions avant mise sous tension.
 
@@ -246,7 +261,7 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 | `make_json` | Construction du statut JSON du cours avec ArduinoJson. |
 | `command` | Lecture non bloquante des commandes JSON reçues sur le port série et application des seuils. |
 | `littlefs_utils` | Montage de LittleFS et liste des fichiers présents (fonction `listDir` de l'exemple Espressif). |
-| `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
+| `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`, `PUT /gps`, `GET /location/value`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
 | `reporting` | Cible du reporting (ip, port, période) et envoi du `POST /esp?mac=...` depuis `loop()`. |
 | `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. |
 | `location` | Latitude et longitude de la piscine : valeurs de `config.h` au démarrage, modifiables par `PUT /gps`, lues par le JSON, le hotspot et `GET /location/value?gps`. |
@@ -449,7 +464,7 @@ mosquitto_pub -h localhost -t uca/iot/master -f validator/examples/valid_esp.jso
 mosquitto_sub -h localhost -v -t '$SYS/broker/clients/#'                    # clients connectés au broker
 ```
 
-**Exemple du TP** (`mqtt_full/`, sketch autonome à ouvrir à part) : publie la température sur `uca/M1/iot/temp` et pilote la LED (GPIO 2) depuis `uca/M1/iot/led` (`mosquitto_pub -h localhost -t uca/M1/iot/led -m on`). Il a besoin de son propre `mqtt_full/wifi_secrets.h` (copie de celui du projet).
+**Exemple du TP** (`mqtt_full/`, sketch autonome à ouvrir à part) : publie la température sur `uca/M1/iot/temp` et pilote la LED (GPIO 2) depuis `uca/M1/iot/led` (`mosquitto_pub -h localhost -t uca/M1/iot/led -m on`). Il a besoin de son propre `mqtt_full/wifi_secrets.h` (copie de celui du projet). Le broker y est écrit en dur (`mqtt_server`, en tête de `mqtt_full.ino`) : y mettre l'adresse IP du Mac pour un Mosquitto local (`ipconfig getifaddr en0`), ou `test.mosquitto.org` avec Internet, avant de téléverser.
 
 **Client Python** (`mqtt_python/client.py`, paho-mqtt 2.x) :
 
@@ -571,11 +586,12 @@ Ne pas publier ces fausses piscines sur le broker de la promo : elles apparaîtr
 Pour ne **jamais accuser à tort**, le hotspot n'est pas jugé pendant les 60 premières secondes du serveur, ni pour un ESP dont l'`uptime` est inférieur à 60 s (il ne connaît pas encore les autres), ni quand la réponse dépend d'une publication de moins de 3 s (pas encore reçue par l'ESP). Une triche n'est retenue qu'après **3 messages contradictoires d'affilée**. Un retour à la normale est signalé (`INFO`).
 
 ```bash
-mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt         # paho-mqtt et jsonschema
+python3 -m venv mqtt_python/.venv                                           # une seule fois
+mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt           # paho-mqtt et jsonschema
 mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker <broker>   # en salle : celui de l'enseignant
 ```
 
-Il affiche chaque alerte au moment où elle survient, puis toutes les 30 s un tableau des piscines actives (température, hotspot déclaré / recalculé, voisines, état). Options : `--radius`, `--confirm`, `--warmup`, `--report`, `--log alertes.jsonl` (trace des alertes), `--alert-topic T` (publie aussi les alertes en JSON sur le topic `T` ; rien n'est publié par défaut). Arrêt : `Ctrl+C`.
+Il affiche chaque alerte au moment où elle survient, puis toutes les 30 s un tableau des piscines actives (température, hotspot déclaré / recalculé, voisines, état). Options : `--radius`, `--confirm`, `--warmup`, `--report`, `--log alertes.jsonl` (trace des alertes, une ligne JSON par alerte ; `alertes*.jsonl` est ignoré par Git), `--alert-topic T` (publie aussi les alertes en JSON sur le topic `T` ; rien n'est publié par défaut). Arrêt : `Ctrl+C`.
 
 Les règles sont dans `surveillance_core.py`, sans réseau, testées par `test_surveillance.py` (triche confirmée, démarrage, publication récente, égalité, hors rayon, expiration, usurpation, sauts, schéma) :
 
