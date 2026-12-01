@@ -9,4 +9,7 @@ services:
       - ./data:/data
     environment:
       - TZ=Europe/Paris
+      # Adresse du broker MQTT utilisee par le flow (noeud "Broker de la promo" : ${MQTT_BROKER}).
+      # A regler dans nodered/.env (fichier local, ignore par Git) : MQTT_BROKER=<adresse>
+      - MQTT_BROKER=${MQTT_BROKER:-test.mosquitto.org}
     restart: unless-stopped
