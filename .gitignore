@@ -13,3 +13,4 @@ CLAUDE.md
 
 # Client Python MQTT : environnement virtuel local
 mqtt_python/.venv/
+__pycache__/
