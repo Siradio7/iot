@@ -20,7 +20,8 @@ Sommaire :
 - [Démarrage rapide](#démarrage-rapide-macos)
 - [Guide de test (critères d'évaluation)](#guide-de-test-critères-dévaluation)
 - [Structure du projet](#structure-du-projet) et [rôle des fichiers](#rôle-des-fichiers)
-- [Firmware Arduino](#firmware-arduino) : [régulation](#régulation), [détection d'incendie](#détection-dincendie), [serveur HTTP](#serveur-http-de-lesp-tp-http), [JSON envoyé](#json-envoyé-par-lesp)
+- [Firmware Arduino](#firmware-arduino) : [régulation](#régulation), [détection d'incendie](#détection-dincendie), [serveur HTTP](#serveur-http-de-lesp-tp-http), [reporting MQTT](#reporting-mqtt-tp-mqtt), [JSON envoyé](#json-envoyé-par-lesp)
+- Piscines (TP géolocalisation) : [carte](#carte-des-piscines-tp-géolocalisation), [position (API)](#position-de-la-piscine-api), [hotspot](#hotspot-edge-computing), [surveillance anti-triche](#surveillance-anti-triche-du-hotspot)
 - [Validateur JSON](#validateur-json)
 - [Bridge et Node-RED](#bridge-et-node-red) : [tableau de bord](#tableau-de-bord), [retour vers l'ESP](#retour-vers-lesp-seuils-depuis-le-dashboard)
 - [Dépannage](#dépannage)
@@ -145,6 +146,23 @@ Test du retour vers l'ESP sans Node-RED : bridge arrêté, moniteur série d'Ard
 - Tous les GPIO sont dans `pins.h`, tous les réglages (avec leur unité) dans `config.h`.
 - Chaque fichier commence par un commentaire de rôle ; les choix non évidents (hystérésis, vitesse du ventilateur, détection d'incendie, lecture des commandes) sont expliqués dans le code.
 
+### 8. Piscines : carte, position, hotspot, anti-triche (TP géolocalisation)
+
+Préparation : Mac et ESP sur le même réseau que le broker (en salle, WiFi `IOT` et broker de l'enseignant), `MQTT_BROKER` réglé dans `nodered/.env`, Node-RED relancé (`docker compose up -d`), broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP si ce n'est pas `test.mosquitto.org`.
+
+| Test | Attendu |
+| --- | --- |
+| Moniteur série après la saisie du broker | `MQTT connecte a ...`, `MQTT abonne a uca/iot/piscine`, puis `Reporting MQTT : ... octets publies sur uca/iot/piscine` |
+| <http://localhost:1880/ui>, onglet des piscines | notre marqueur `P_<numéro étudiant>` à la position de `config.h`, avec les piscines des autres groupes ; clic : propriétaire et température |
+| `curl "http://<IP_ESP>/location/value?gps"` | `{"lat":...,"lon":...}` |
+| `curl -X PUT http://<IP_ESP>/gps -H "Content-Type: application/json" -d '{"lat": 43.70, "lon": 7.25}'` | réponse `200` avec la nouvelle position ; le marqueur se déplace aussitôt sur la carte |
+| Même commande avec `'{"lat": "abc"}'` | `400`, la position ne change pas |
+| `curl "http://<IP_ESP>/value?hotspot"` | `hotspot`, `voisines` (piscines dans le rayon), `plus_chaude`, `connues` |
+| Doigt sur le capteur de température jusqu'à dépasser `plus_chaude` | moniteur `Hotspot : OUI`, **LED 2 allumée**, marqueur **rouge** sans attendre la période ; il le reste tant que la piscine est la plus chaude, puis redevient bleu |
+| Lampe de téléphone sur le capteur de lumière | `piscine.occupied` à `true` : pile **pleine** sur la carte |
+| `curl "http://<IP_ESP>/set?radius=25"` puis `/value?hotspot` | `radius` 25, plus de `voisines` ; `/set?radius=0` est refusé (`400`) |
+| `mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker <broker>` | tableau des piscines toutes les 30 s ; une piscine qui se déclare hotspot à tort est signalée `TRICHE` (voir [Surveillance anti-triche](#surveillance-anti-triche-du-hotspot)) |
+
 ## Structure du projet
 
 Les fichiers `.cpp` et `.h` du firmware sont à la racine du sketch, comme l'exige Arduino IDE. Les autres dossiers ne sont pas compilés par Arduino IDE.
@@ -169,6 +187,7 @@ iot/
 ├── reporting.h/.cpp         reporting périodique : POST /esp?mac=... vers Node-RED
 ├── mqtt_reporting.h/.cpp    reporting périodique en MQTT : publication du statut sur un topic
 ├── hotspot.h/.cpp           hotspot « at the edge » : piscines voisines (Haversine)
+├── location.h/.cpp          position de la piscine : config.h au démarrage, puis PUT /gps
 ├── manual_control.h/.cpp    forçage manuel chauffage / climatisation (/set)
 ├── wifi_secrets.example.h   modèle du fichier local wifi_secrets.h (mot de passe WiFi, ignoré par Git)
 ├── data/                    fichiers envoyés dans la mémoire flash de l'ESP (LittleFS)
@@ -185,6 +204,7 @@ iot/
 ├── esp32-bridge/            bridge série ⇄ TCP (Node.js)
 │   └── bridge.js
 ├── nodered/                 Node-RED dans Docker
+│   ├── .env                 local, ignoré par Git : MQTT_BROKER (adresse du broker du flow)
 │   ├── docker-compose.yml
 │   ├── Dockerfile
 │   └── data/flows.json      flow et tableau de bord (seul fichier de data/ versionné)
@@ -214,7 +234,7 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 | Fichier | Rôle |
 | --- | --- |
 | `iot.ino` | Point d'entrée : `setup()` initialise les modules ; `loop()` lit les commandes, puis toutes les `PERIODE_MESURE` ms mesure, décide, pilote les actionneurs et envoie le JSON. |
-| `config.h` | Tous les réglages : seuils de température au démarrage et bornes, hystérésis, PWM, détection d'incendie, période de mesure, constantes du JSON. |
+| `config.h` | Tous les réglages : seuils de température au démarrage et bornes, hystérésis, PWM, détection d'incendie, période de mesure, constantes du JSON, position de départ de la piscine, reporting HTTP et MQTT au démarrage (broker, topic, période), hotspot (rayon, expiration) et seuil d'occupation. |
 | `pins.h` | Brochage ; les GPIO ne sont définis qu'ici. |
 | `temperature_sensor` | Lecture du DS18B20. |
 | `light_sensor` | Lecture de la photorésistance et moyenne glissante. |
@@ -229,6 +249,7 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 | `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
 | `reporting` | Cible du reporting (ip, port, période) et envoi du `POST /esp?mac=...` depuis `loop()`. |
 | `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. |
+| `location` | Latitude et longitude de la piscine : valeurs de `config.h` au démarrage, modifiables par `PUT /gps`, lues par le JSON, le hotspot et `GET /location/value?gps`. |
 | `hotspot` | Mémorise la dernière température et la position des autres piscines reçues sur le topic MQTT et décide si la nôtre est un hotspot (distance de Haversine, rayon réglable). Indépendant d'Arduino : testable sur ordinateur. |
 | `manual_control` | Forçage `on` / `off` / `auto` du chauffage et de la climatisation. |
 | `wifi_utils` | Connexion WiFi au meilleur point d'accès connu (`wificonnect_multi` du cours) et affichage de son état. |
@@ -354,6 +375,9 @@ Quand le WiFi est connecté, l'ESP démarre un serveur HTTP sur le port 80 (son 
 | `POST /target` | Paramètres `ip`, `port`, `sp` (période en secondes, `0` = arrêt). Réponse : la page mise à jour, ou `400` si une valeur est invalide. |
 | `GET /value?temperature&light` | Valeurs demandées en JSON : `{"temperature":23.4,"light":843}`. Noms possibles : `temperature`, `light`, `fire`, `ht`, `lt`, `radius`, `hotspot` (voir [Hotspot](#hotspot-edge-computing)). Nom inconnu : `404`. `503` avant la première mesure. |
 | `GET /set?cool=on` | Paramètres : `cool` et `heat` (`on`, `off`, `auto`), `lt` et `ht` (seuils, mêmes règles que le dashboard), `radius` (rayon du hotspot en km, 0,1 à 1000). Paramètre inconnu : `404` ; valeur invalide : `400`, sans rien modifier. |
+| `POST /targetmqtt` | Formulaire « Reporting MQTT » : `broker`, `port`, `topic`, `sp` (voir [Reporting MQTT](#reporting-mqtt-tp-mqtt)). |
+| `PUT /gps` | Nouvelle position de la piscine, corps JSON `{"lat":..,"lon":..}` (voir [Position de la piscine](#position-de-la-piscine-api)). |
+| `GET /location/value?gps` | Position courante : `{"lat":..,"lon":..}`. |
 
 Le forçage est repris par la régulation à chaque mesure : `cool=on` allume la climatisation (LED verte, ventilateur, bande rouge) quelle que soit la température, `cool=off` l'éteint même si elle devrait fonctionner, `auto` rend la main à la régulation. La climatisation l'emporte sur le chauffage s'ils sont forcés tous les deux. L'incendie arrête toujours le ventilateur.
 
@@ -386,9 +410,17 @@ brew install mosquitto
 brew services start mosquitto
 ```
 
+Sur un Mac **Intel**, Homebrew ne fournit plus Mosquitto précompilé et sa compilation peut échouer : utiliser l'image Docker officielle, avec les mêmes commandes.
+
+```bash
+docker run --rm -it eclipse-mosquitto mosquitto_sub -h <broker> -t uca/iot/piscine -v
+docker run --rm eclipse-mosquitto mosquitto_pub -h <broker> -t uca/iot/piscine -m '...'
+docker run -d --name broker -p 1883:1883 eclipse-mosquitto mosquitto -c /mosquitto-no-auth.conf   # broker local
+```
+
 Configuration (équivalent macOS de `/etc/mosquitto/` du TP) : `/opt/homebrew/etc/mosquitto/mosquitto.conf` (persistance, logs, `include_dir`) et `/opt/homebrew/etc/mosquitto/conf.d/gm.conf` (`listener 1883` sur toutes les interfaces, `allow_anonymous true`). Après une modification : `brew services restart mosquitto`.
 
-**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (**adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic` (`uca/iot/master`), `sp` (période en secondes, `0` = arrêt). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs).
+**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : `test.mosquitto.org`, 1883, `uca/iot/piscine`, 10 s ; ce qui est saisi dans le formulaire n'est pas sauvegardé (retour à `config.h` au redémarrage). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs).
 
 Points d'attention :
 
@@ -397,7 +429,16 @@ Points d'attention :
 - **`setServer()` garde le pointeur** vers le nom du broker sans le copier : il est stocké dans un tableau statique.
 - PubSubClient publie uniquement en QoS 0.
 
-**Côté Node-RED** (groupe « Réception MQTT ») : `mqtt in` (topic `uca/iot/master/#`, broker du prof `10.0.1.69:1883`) → `json` → debug (« JSON reçu en MQTT ») et `Extraction statut`. Pour utiliser le Mosquitto du Mac à la place, mettre `host.docker.internal` comme adresse du broker (c'est le Mac vu depuis le conteneur Docker). Avec `#`, les statuts de **tous** les groupes arrivent dans le flow (une flotte d'objets) ; pour n'afficher que notre ESP sur le dashboard, s'abonner à `uca/iot/master/gr_f`.
+**Côté Node-RED** (groupe « Réception MQTT ») : `mqtt in` (topic `uca/iot/master/#`) → `json` → debug (« JSON reçu en MQTT ») et `Extraction statut`.
+
+L'adresse du broker n'est pas écrite dans le flow : le nœud « Broker de la promo » (utilisé par les onglets ESP32 et Swimming Pools) contient `${MQTT_BROKER}`, une variable d'environnement. Sa valeur se règle dans `nodered/.env`, un fichier local ignoré par Git (sans ce fichier : `test.mosquitto.org`) :
+
+```bash
+# nodered/.env
+MQTT_BROKER=<adresse>        # en salle : l'adresse du broker que donne l'enseignant
+```
+
+Après un changement : `docker compose up -d` dans le dossier `nodered`. Pour utiliser le Mosquitto du Mac, mettre `MQTT_BROKER=host.docker.internal` (c'est le Mac vu depuis le conteneur Docker). Avec `#`, les statuts de **tous** les groupes arrivent dans le flow (une flotte d'objets) ; pour n'afficher que notre ESP sur le dashboard, s'abonner à `uca/iot/master/gr_f`.
 
 Tests depuis le Mac (remplacer `192.168.1.100` par l'IP de l'ESP et `10.18.174.38` par celle du Mac, `ipconfig getifaddr en0`) :
 
@@ -443,7 +484,7 @@ Chaque mesure produit une ligne JSON au format imposé par le cours, construite 
 | `status.heat` / `status.cold` | `ON` / `OFF` |
 | `status.fanspeed` | PWM du ventilateur (0 à 255) |
 | `regul.lt` / `regul.ht` | seuils bas / haut **actuellement appliqués** |
-| `location`, `info` | constantes définies dans `config.h` ; `info.ident` = `P_<numéro étudiant>`, nom du marqueur de la piscine sur la carte |
+| `location`, `info` | valeurs de `config.h` ; `location.gps` modifiable par `PUT /gps` ; `info.ident` = `P_<numéro étudiant>`, nom du marqueur de la piscine sur la carte |
 | `piscine.occupied` | présence autour de la piscine : luminosité moyennée sous `SEUIL_OCCUPATION_LUMIERE` (1500, capteur inversé) |
 | `piscine.hotspot` | `true` si la piscine est plus chaude que toutes les autres dans le rayon (voir [Hotspot](#hotspot-edge-computing)) |
 | `reporthost` | cible courante du reporting HTTP (`0.0.0.0`, port 1880, `sp` = 0 au démarrage) |
@@ -459,7 +500,27 @@ La carte du prof (flow `mapflow.json`, palette `node-red-contrib-web-worldmap`) 
 - `location.gps.lat` / `lon` → position ;
 - `piscine.hotspot` → marqueur rouge (`true`) ou bleu ; `piscine.occupied` → pile pleine ou vide.
 
-Sans la section `piscine`, `json adapt` s'arrête sur une erreur et **aucun marqueur n'apparaît**. Pour publier sur la carte : formulaire « Reporting MQTT » de l'ESP avec le topic `uca/iot/piscine` et le broker utilisé par la carte.
+Sans la section `piscine`, `json adapt` s'arrête sur une erreur et **aucun marqueur n'apparaît**.
+
+Au démarrage, `config.h` donne le broker du sujet `test.mosquitto.org`, le topic `uca/iot/piscine` et une période de 10 s. Le broker n'est pas une adresse IP fixe : en salle, sur le WiFi `IOT` (sans Internet), saisir l'adresse du broker de l'enseignant dans le formulaire « Reporting MQTT » de la page. Quand le hotspot ou l'occupation change, ou après un `PUT /gps`, l'ESP publie aussitôt (au plus une publication anticipée toutes les 2 s) : le marqueur change de couleur ou de place sans attendre la période.
+
+### Position de la piscine (API)
+
+La position de départ est dans `config.h` (`LOCATION_LAT`, `LOCATION_LON`). Elle se change sans recompiler, comme le demande le sujet :
+
+```bash
+curl -X PUT http://<IP_ESP>/gps \
+  -H "Content-Type: application/json" \
+  -d '{"lat": 43.62453842, "lon": 7.050628185}'
+curl "http://<IP_ESP>/location/value?gps"      # → {"lat":43.62453842,"lon":7.050628185}
+```
+
+| Requête | Rôle |
+| --- | --- |
+| `PUT /gps` | Corps JSON `{"lat": ..., "lon": ...}` avec `Content-Type: application/json` : exactement ces deux champs, des nombres, lat dans [-90, 90] et lon dans [-180, 180]. Réponse `200` avec la nouvelle position ; `400` si le corps est absent, invalide ou hors limites (rien n'est changé). |
+| `GET /location/value?gps` | Position courante en JSON. Nom inconnu : `404`. |
+
+La nouvelle position est utilisée tout de suite par le JSON (donc par la carte) et par le calcul du hotspot. Elle n'est pas sauvegardée : au redémarrage, l'ESP reprend celle de `config.h`.
 
 ### Hotspot (edge computing)
 
@@ -511,7 +572,7 @@ Pour ne **jamais accuser à tort**, le hotspot n'est pas jugé pendant les 60 pr
 
 ```bash
 mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt         # paho-mqtt et jsonschema
-mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker 10.0.1.69
+mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker <broker>   # en salle : celui de l'enseignant
 ```
 
 Il affiche chaque alerte au moment où elle survient, puis toutes les 30 s un tableau des piscines actives (température, hotspot déclaré / recalculé, voisines, état). Options : `--radius`, `--confirm`, `--warmup`, `--report`, `--log alertes.jsonl` (trace des alertes), `--alert-topic T` (publie aussi les alertes en JSON sur le topic `T` ; rien n'est publié par défaut). Arrêt : `Ctrl+C`.
@@ -554,7 +615,9 @@ cd nodered
 docker compose up -d --build
 ```
 
-L'image (`nodered/Dockerfile`) ajoute à Node-RED les palettes `node-red-dashboard` et `node-red-contrib-ui-led`. Le flow est lu depuis `nodered/data/flows.json`. Accès : <http://localhost:1880> (éditeur) et <http://localhost:1880/ui> (tableau de bord).
+L'image (`nodered/Dockerfile`) ajoute à Node-RED les palettes `node-red-dashboard`, `node-red-contrib-ui-led` et `node-red-contrib-web-worldmap` (carte des piscines). Le flow est lu depuis `nodered/data/flows.json` ; il a deux onglets : **ESP32** (statut de notre objet) et **Swimming Pools** (carte). Accès : <http://localhost:1880> (éditeur) et <http://localhost:1880/ui> (tableau de bord, menu ☰ pour passer d'un onglet à l'autre).
+
+Le broker MQTT du flow se règle dans `nodered/.env` (`MQTT_BROKER=<adresse>`, voir [Reporting MQTT](#reporting-mqtt-tp-mqtt)) ; sans ce fichier, c'est `test.mosquitto.org`. Après une modification du `Dockerfile` (par exemple après un `git pull`), relancer avec `--build`.
 
 > Node-RED ne lit `flows.json` qu'au démarrage. Après un `git pull` qui modifie le flow, lancer `docker compose restart` dans `nodered/` puis recharger l'éditeur **avant** de cliquer sur Déployer, sinon l'ancienne version écrase la nouvelle.
 
@@ -649,6 +712,11 @@ Les changements de flow déployés depuis l'éditeur sont enregistrés dans `nod
 | Les seuils sont revenus à 25 / 26 | L'ESP a redémarré (relance du bridge, téléversement) : c'est normal. |
 | L'éditeur Node-RED montre un ancien flow | Après un `git pull`, `docker compose restart` dans `nodered/` puis recharger la page. |
 | La détection incendie ne se déclenche pas | Il faut une lumière forte **et** une température moyenne > 28 °C en même temps ; en plein soleil, tester à l'ombre. Ajuster `VARIATION_LUMIERE_FEU` et `SEUIL_FEU_TEMPERATURE` dans `config.h` si besoin. |
+| Ma piscine n'apparaît pas sur la carte | L'ESP publie-t-il ? Moniteur série : `MQTT connecte a ...` puis `Reporting MQTT : ... octets publies`. Sinon, corriger broker / topic dans le formulaire « Reporting MQTT ». Node-RED est-il connecté au même broker (`MQTT_BROKER` dans `nodered/.env`, puis `docker compose up -d`) ? |
+| `MQTT : connexion a ... impossible`, ou Node-RED `Connection failed to broker` | Le réseau de l'université bloque le port 1883 et le WiFi `IOT` n'a pas Internet : `test.mosquitto.org` n'est joignable que depuis un partage de connexion. En salle, utiliser le broker de l'enseignant. |
+| `/value?hotspot` donne `"connues":0` | L'ESP ne reçoit aucune piscine : il n'est pas connecté au broker, ou pas sur le topic `uca/iot/piscine`. |
+| Ma piscine est toujours rouge | Aucune autre piscine dans le rayon (`"voisines":0`) : elle est hotspot par définition. Agrandir le rayon avec `/set?radius=...`. |
+| `PUT /gps` répond `400 Corps JSON attendu` | Ajouter `-H "Content-Type: application/json"` à la commande `curl`. |
 | `{"erreur":"capteur de temperature non detecte"}` | Vérifier le câblage du DS18B20 et sa résistance de rappel. |
 | La bande LED ou le ventilateur ne réagit pas | Vérifier GPIO, alimentation, masse commune et étage de commande ; un GPIO ne peut pas fournir le courant d'un moteur ou d'une bande. |
 

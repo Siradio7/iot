@@ -5,7 +5,7 @@ piscine avec les règles de l'ESP et contrôle chaque statut JSON (schéma, iden
 usurpé, température irréaliste). Les règles sont dans surveillance_core.py.
 
 Lancement (depuis le dossier du projet) :
-  mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker 10.0.1.69
+  mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker <adresse du broker>
 
 Options utiles :
   --radius 10            rayon officiel du hotspot (km)
