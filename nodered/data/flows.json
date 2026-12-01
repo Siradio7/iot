@@ -7,6 +7,14 @@
         "info": "Réception du statut JSON de l'ESP32 via esp32-bridge (TCP)."
     },
     {
+        "id": "0d15b1eb48c222ce",
+        "type": "tab",
+        "label": "Swimming Pools",
+        "disabled": false,
+        "info": "",
+        "env": []
+    },
+    {
         "id": "a1b2c3d4e5f60001",
         "type": "group",
         "z": "f1a0000000000001",
@@ -322,6 +330,27 @@
         "willMsg": {},
         "userProps": "",
         "sessionExpiry": ""
+    },
+    {
+        "id": "d367e0334f2be122",
+        "type": "ui_tab",
+        "z": "0d15b1eb48c222ce",
+        "name": "Tab of  Swimming Pools",
+        "icon": "dashboard",
+        "disabled": false,
+        "hidden": false
+    },
+    {
+        "id": "44825176ad0d422c",
+        "type": "ui_group",
+        "z": "0d15b1eb48c222ce",
+        "name": "SP",
+        "tab": "d367e0334f2be122",
+        "order": 1,
+        "disp": true,
+        "width": "25",
+        "collapse": false,
+        "className": ""
     },
     {
         "id": "a1b2c3d4e5f60010",
@@ -1132,14 +1161,6 @@
         "wires": []
     },
     {
-        "id": "0d15b1eb48c222ce",
-        "type": "tab",
-        "label": "Swimming Pools",
-        "disabled": false,
-        "info": "",
-        "env": []
-    },
-    {
         "id": "b1c70c806e538fd6",
         "type": "inject",
         "z": "0d15b1eb48c222ce",
@@ -1326,7 +1347,7 @@
         "type": "function",
         "z": "0d15b1eb48c222ce",
         "name": "json adapt",
-        "func": "/*\n* Ce node permet d'adapter le format json produit\n* par l'ESP a celui attendu par la map\n*/\nconst p = msg.payload;\n\n// Statut incomplet (autre modele de JSON, message de test...) : on l'ignore.\n// Sans ce test, la fonction plante (ex. pas de section \"piscine\") et aucun marqueur n'est dessine.\nif (!p || !p.info || !p.info.ident || !p.status || !p.location || !p.location.gps || !p.piscine) {\n    node.warn(\"Statut ignore (champs manquants) : \" + JSON.stringify(p).slice(0, 120));\n    return null;\n}\n\n// Gestion de l'occupation : pile pleine si quelqu'un est autour de la piscine\nconst busy = (p.piscine.occupied === true) ? \"battery-full\" : \"battery-empty\";\n\n// Hotspot : marqueur rouge, sinon bleu\nconst hsc = (p.piscine.hotspot === true) ? \"Red\" : \"Blue\";\n\nreturn {\n    topic: msg.topic,          // on garde le vieux topic\n    payload: {                 // payload adaptee au noeud worldmap\n        layer: \"swimming pools\",\n        name: p.info.ident,    // unique sur la carte : P_numeroetudiant\n        description: p.info.user,\n        unit: \"C\",\n        color: \"#000\",\n        value: p.status.temperature,\n        lat: p.location.gps.lat,\n        lon: p.location.gps.lon,\n        iconColor: hsc,\n        radius: 1000,\n        fillOpacity: 0.5,\n        icon: busy\n    }\n};",
+        "func": "/*\n* Ce node permet d'adapter le format json produit\n* par l'ESP a celui attendu par la map\n*/\nconst p = msg.payload;\n\n// Statut incomplet (autre modele de JSON, message de test...) : on l'ignore.\n// Sans ce test, la fonction plante (ex. pas de section \"piscine\") et aucun marqueur n'est dessine.\nif (!p || !p.info || !p.info.ident || !p.status || !p.location || !p.location.gps || !p.piscine) {\n    node.warn(\"Statut ignore (champs manquants) : \" + JSON.stringify(p).slice(0, 120));\n    return null;\n}\n\n// Gestion de l'occupation : pile pleine si quelqu'un est autour de la piscine\nconst busy = (p.piscine.occupied === true) ? \"battery-full\" : \"battery-empty\";\n\n// Hotspot : marqueur rouge, sinon bleu\nconst hsc = (p.piscine.hotspot === true) ? \"Red\" : \"Blue\";\n\nreturn {\n    topic: msg.topic,          // on garde le vieux topic\n    payload: {                 // payload adaptee au noeud worldmap\n        layer: \"swimming pools\",\n        name: p.info.ident,    // unique sur la carte : P_numeroetudiant\n        description: p.info.user,\n        unit: \"C\",\n        color: \"#000\",\n        value: p.status.temperature,\n        lat: p.location.gps.lat,\n        lon: p.location.gps.lon,\n        iconColor: hsc,\n        radius: 10000,\n        fillOpacity: 0.5,\n        icon: busy\n    }\n};",
         "outputs": 1,
         "timeout": "",
         "noerr": 0,
@@ -1428,26 +1449,5 @@
         "x": 170,
         "y": 80,
         "wires": []
-    },
-    {
-        "id": "44825176ad0d422c",
-        "type": "ui_group",
-        "z": "0d15b1eb48c222ce",
-        "name": "SP",
-        "tab": "d367e0334f2be122",
-        "order": 1,
-        "disp": true,
-        "width": "25",
-        "collapse": false,
-        "className": ""
-    },
-    {
-        "id": "d367e0334f2be122",
-        "type": "ui_tab",
-        "z": "0d15b1eb48c222ce",
-        "name": "Tab of  Swimming Pools",
-        "icon": "dashboard",
-        "disabled": false,
-        "hidden": false
     }
 ]
