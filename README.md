@@ -175,7 +175,7 @@ iot/
 │   ├── index.html           page d'administration (placeholders %...%)
 │   └── esp.css
 ├── mqtt_full/               exemple MQTT du TP (sketch autonome, compilé à part)
-├── mqtt_python/             client MQTT en Python (paho-mqtt)
+├── mqtt_python/             client MQTT et serveur de surveillance anti-triche (Python, paho-mqtt)
 ├── validator/               validateur JSON (Node.js, Ajv)
 │   ├── schema.json
 │   ├── validator.js
@@ -413,7 +413,7 @@ mosquitto_sub -h localhost -v -t '$SYS/broker/clients/#'                    # cl
 **Client Python** (`mqtt_python/client.py`, paho-mqtt 2.x) :
 
 ```bash
-python3 -m venv mqtt_python/.venv && mqtt_python/.venv/bin/pip install paho-mqtt
+python3 -m venv mqtt_python/.venv && mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt
 mqtt_python/.venv/bin/python mqtt_python/client.py --topic uca/iot/master --count 0
 ```
 
@@ -495,6 +495,34 @@ mosquitto_pub -h localhost -t uca/iot/piscine -m '{"status":{"temperature":50},"
 ```
 
 Ne pas publier ces fausses piscines sur le broker de la promo : elles apparaîtraient sur la carte de tout le monde.
+
+### Surveillance anti-triche du hotspot
+
+`mqtt_python/surveillance.py` est un serveur Python abonné à `uca/iot/piscine` qui vérifie que personne ne triche :
+
+| Contrôle | Alerte |
+| --- | --- |
+| **Hotspot** recalculé avec les règles de l'ESP (Haversine, rayon officiel 10 km, strictement plus chaud, seul = hotspot) | `TRICHE` si une piscine se déclare hotspot alors qu'une voisine est au moins aussi chaude ; `SUSPECT` si elle ne se déclare pas hotspot alors qu'elle l'est |
+| **Schéma** JSON (`validator/schema.json`) | `SUSPECT`, une fois par nouvel ensemble d'erreurs |
+| **Identifiant usurpé** : même `info.ident` publié par plusieurs adresses MAC | `TRICHE` |
+| **Température irréaliste** : hors de [-10 ; 60] °C, ou saut d'au moins 5 °C en moins de 60 s pour un même ESP | `SUSPECT` |
+
+Pour ne **jamais accuser à tort**, le hotspot n'est pas jugé pendant les 60 premières secondes du serveur, ni pour un ESP dont l'`uptime` est inférieur à 60 s (il ne connaît pas encore les autres), ni quand la réponse dépend d'une publication de moins de 3 s (pas encore reçue par l'ESP). Une triche n'est retenue qu'après **3 messages contradictoires d'affilée**. Un retour à la normale est signalé (`INFO`).
+
+```bash
+mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt         # paho-mqtt et jsonschema
+mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker 10.0.1.69
+```
+
+Il affiche chaque alerte au moment où elle survient, puis toutes les 30 s un tableau des piscines actives (température, hotspot déclaré / recalculé, voisines, état). Options : `--radius`, `--confirm`, `--warmup`, `--report`, `--log alertes.jsonl` (trace des alertes), `--alert-topic T` (publie aussi les alertes en JSON sur le topic `T` ; rien n'est publié par défaut). Arrêt : `Ctrl+C`.
+
+Les règles sont dans `surveillance_core.py`, sans réseau, testées par `test_surveillance.py` (triche confirmée, démarrage, publication récente, égalité, hors rayon, expiration, usurpation, sauts, schéma) :
+
+```bash
+cd mqtt_python && .venv/bin/python -m unittest test_surveillance -v
+```
+
+Limite : le rayon de 10 km est la règle officielle. Une piscine qui a changé son rayon par `/set?radius=` sera signalée si son hotspot diffère de celui calculé avec 10 km.
 
 ## Validateur JSON
 
