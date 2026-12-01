@@ -5,6 +5,7 @@
 #include "reporting.h"
 #include "mqtt_reporting.h"
 #include "hotspot.h"
+#include "location.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -59,7 +60,11 @@ static String processor(const String& var) {
     if (var == "WHERE") return String(LOCATION_ROOM) + ", " + LOCATION_ADDRESS + " (" + INFO_LOC + ")";
     if (var == "IDENT") return String(INFO_IDENT) + " / " + INFO_USER;
     if (var == "HOSTNAME") return WIFI_HOSTNAME;
-    if (var == "GPS") return String(LOCATION_LAT, 6) + ", " + String(LOCATION_LON, 6);
+    if (var == "GPS") {
+        double lat, lon;
+        location_get(&lat, &lon);
+        return String(lat, 6) + ", " + String(lon, 6);
+    }
 
     if (var == "SSID") return wifi ? WiFi.SSID() : String(NET_NOP);
     if (var == "MAC") return wifi ? WiFi.macAddress() : String(NET_NOP);
@@ -328,6 +333,110 @@ static void handle_targetmqtt(AsyncWebServerRequest* request) {
     send_page(request);
 }
 
+// Position courante en JSON : {"lat":43.62453842,"lon":7.050628185}
+static String gps_json() {
+    double lat, lon;
+    location_get(&lat, &lon);
+
+    JsonDocument doc;
+    doc["lat"] = lat;
+    doc["lon"] = lon;
+
+    String body;
+    serializeJson(doc, body);
+    return body;
+}
+
+// GET /location/value?gps -> {"lat":...,"lon":...}
+static void handle_location_value(AsyncWebServerRequest* request) {
+    if (request->params() == 0) {
+        request->send(400, "text/plain", "Parametre attendu : gps");
+        return;
+    }
+
+    // Meme regle que /value : un nom inconnu donne 404
+    for (size_t i = 0; i < request->params(); i++) {
+        String name = request->getParam(i)->name();
+
+        if (name != "gps") {
+            request->send(404, "text/plain", "Valeur inconnue : " + name);
+            return;
+        }
+    }
+
+    request->send(200, "application/json", gps_json());
+}
+
+#define GPS_BODY_MAX 256   // octets : un corps {"lat":...,"lon":...} est bien plus court
+
+// Corps de PUT /gps : il peut arriver en plusieurs morceaux, on le recopie dans
+// _tempObject (libere par la bibliotheque a la fin de la requete)
+static void gps_body(AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+    if (total == 0 || total > GPS_BODY_MAX) {
+        return;   // refuse dans handle_put_gps
+    }
+
+    if (index == 0) {
+        request->_tempObject = malloc(total + 1);
+    }
+
+    char* buffer = (char*)request->_tempObject;
+
+    if (buffer == nullptr || index + len > total) {
+        return;
+    }
+
+    memcpy(buffer + index, data, len);
+
+    if (index + len == total) {
+        buffer[total] = '\0';
+    }
+}
+
+// PUT /gps, corps JSON {"lat": 43.62453842, "lon": 7.050628185}
+// (Content-Type: application/json). Reponse : la nouvelle position.
+static void handle_put_gps(AsyncWebServerRequest* request) {
+    if (request->contentLength() > GPS_BODY_MAX) {
+        request->send(413, "text/plain", "Corps trop long");
+        return;
+    }
+
+    // Sans "Content-Type: application/json", la bibliotheque lit le corps comme
+    // un formulaire et gps_body n'est jamais appele
+    const char* body = (const char*)request->_tempObject;
+
+    if (body == nullptr) {
+        request->send(400, "text/plain", "Corps JSON attendu (Content-Type: application/json) : {\"lat\": ..., \"lon\": ...}");
+        return;
+    }
+
+    JsonDocument doc;
+
+    if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+        request->send(400, "text/plain", "JSON invalide");
+        return;
+    }
+
+    JsonObject object = doc.as<JsonObject>();
+
+    // Exactement deux champs, lat et lon, et des nombres (pas de texte "43.6")
+    if (object.size() != 2 || !object["lat"].is<double>() || !object["lon"].is<double>()) {
+        request->send(400, "text/plain", "Champs attendus : lat et lon (nombres)");
+        return;
+    }
+
+    if (!location_set(object["lat"].as<double>(), object["lon"].as<double>())) {
+        request->send(400, "text/plain", "lat (-90 a 90) ou lon (-180 a 180) hors limites");
+        return;
+    }
+
+    // Publication MQTT anticipee : le marqueur se deplace sur la carte sans attendre la periode
+    mqtt_reporting_send_soon();
+
+    Serial.printf("Nouvelle position : %s\n", gps_json().c_str());
+    request->send(200, "application/json", gps_json());
+}
+
 void http_server_init() {
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("Serveur HTTP non demarre : pas de WiFi");
@@ -346,6 +455,8 @@ void http_server_init() {
     server.on("/set", HTTP_GET, handle_set);
     server.on("/target", HTTP_POST, handle_target);
     server.on("/targetmqtt", HTTP_POST, handle_targetmqtt);
+    server.on("/location/value", HTTP_GET, handle_location_value);
+    server.on("/gps", HTTP_PUT, handle_put_gps, nullptr, gps_body);
 
     // Toute autre route : 404
     server.onNotFound([](AsyncWebServerRequest* request) {
