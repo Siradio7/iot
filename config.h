@@ -49,7 +49,7 @@
 #define COMMAND_BUFFER_SIZE 64       // caracteres maximum par commande
 
 // Modele JSON du cours : section info
-#define INFO_IDENT "GR_F"   // proprietaire de la piscine : nom du marqueur, unique sur la carte (le groupe)
+#define INFO_IDENT "P_22410894"   // proprietaire de la piscine : "P_" + numero etudiant, comme le demande le sujet (nom du marqueur, unique sur la carte)
 #define INFO_USER  "GR_F"
 #define INFO_LOC   "A Biot"
 

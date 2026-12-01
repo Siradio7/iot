@@ -168,7 +168,7 @@ Préparation :
 | Test | Attendu |
 | --- | --- |
 | Moniteur série après la saisie du broker | `MQTT connecte a ...`, `MQTT abonne a uca/iot/piscine`, puis `Reporting MQTT : ... octets publies sur uca/iot/piscine` |
-| <http://localhost:1880/ui>, onglet des piscines | notre marqueur `GR_F` à la position de `config.h`, avec les piscines des autres groupes ; clic : propriétaire et température |
+| <http://localhost:1880/ui>, onglet des piscines | notre marqueur `P_22410894` à la position de `config.h`, avec les piscines des autres groupes ; clic : propriétaire et température |
 | `curl "http://<IP_ESP>/location/value?gps"` | `{"lat":...,"lon":...}` |
 | `curl -X PUT http://<IP_ESP>/gps -H "Content-Type: application/json" -d '{"lat": 43.70, "lon": 7.25}'` | réponse `200` avec la nouvelle position ; le marqueur se déplace aussitôt sur la carte |
 | Même commande avec `'{"lat": "abc"}'` | `400`, la position ne change pas |
@@ -483,7 +483,7 @@ Chaque mesure produit une ligne JSON au format imposé par le cours, construite 
              "heat": "OFF", "cold": "OFF", "fanspeed": 0},
   "location": {"room": "312", "gps": {"lat": 43.61721981687393, "lon": 7.066325752301166}, "address": "Les lucioles"},
   "regul": {"lt": 25, "ht": 26},
-  "info": {"ident": "GR_F", "user": "GR_F", "loc": "A Biot"},
+  "info": {"ident": "P_22410894", "user": "GR_F", "loc": "A Biot"},
   "net": {"uptime": "NOP", "ssid": "NOP", "mac": "NOP", "ip": "NOP"},
   "piscine": {"occupied": false, "hotspot": false},
   "reporthost": {"target_ip": "0.0.0.0", "target_port": 1880, "sp": 0}
@@ -499,7 +499,7 @@ Chaque mesure produit une ligne JSON au format imposé par le cours, construite 
 | `status.heat` / `status.cold` | `ON` / `OFF` |
 | `status.fanspeed` | PWM du ventilateur (0 à 255) |
 | `regul.lt` / `regul.ht` | seuils bas / haut **actuellement appliqués** |
-| `location`, `info` | valeurs de `config.h` ; `location.gps` modifiable par `PUT /gps` ; `info.ident` = `GR_F`, nom du marqueur de la piscine sur la carte |
+| `location`, `info` | valeurs de `config.h` ; `location.gps` modifiable par `PUT /gps` ; `info.ident` = `P_22410894` (`P_` + numéro étudiant, comme le demande le sujet), nom du marqueur de la piscine sur la carte |
 | `piscine.occupied` | présence autour de la piscine : luminosité moyennée sous `SEUIL_OCCUPATION_LUMIERE` (1500, capteur inversé) |
 | `piscine.hotspot` | `true` si la piscine est plus chaude que toutes les autres dans le rayon (voir [Hotspot](#hotspot-edge-computing)) |
 | `reporthost` | cible courante du reporting HTTP (`0.0.0.0`, port 1880, `sp` = 0 au démarrage) |
@@ -511,7 +511,7 @@ Choix d'interprétation du modèle (à confirmer avec l'enseignant) : la signifi
 
 La carte du prof (flow `mapflow.json`, palette `node-red-contrib-web-worldmap`) écoute le topic **`uca/iot/piscine`** et transforme chaque statut en marqueur avec sa fonction `json adapt` :
 
-- `info.ident` → nom du marqueur, **unique sur la carte** (`GR_F`, le nom du groupe) ;
+- `info.ident` → nom du marqueur, **unique sur la carte** (`P_22410894` : `P_` + numéro étudiant, comme le demande le sujet) ; `info.user` (`GR_F`) s'affiche quand on clique sur le marqueur ;
 - `location.gps.lat` / `lon` → position ;
 - `piscine.hotspot` → marqueur rouge (`true`) ou bleu ; `piscine.occupied` → pile pleine ou vide.
 
