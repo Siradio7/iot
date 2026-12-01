@@ -4,7 +4,7 @@
   "title": "Statut de l'ESP32 (modèle du cours)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["status", "location", "regul", "info", "net", "reporthost"],
+  "required": ["status", "location", "regul", "info", "net", "piscine", "reporthost"],
   "properties": {
     "status": {
       "type": "object",
@@ -71,6 +71,15 @@
             { "$ref": "#/definitions/ipv4" }
           ]
         }
+      }
+    },
+    "piscine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["occupied", "hotspot"],
+      "properties": {
+        "occupied": { "type": "boolean" },
+        "hotspot": { "type": "boolean" }
       }
     },
     "reporthost": {

@@ -31,6 +31,10 @@
     "mac": "AC:67:B2:37:C9:48",
     "ip": "192.168.1.45"
   },
+  "piscine": {
+    "occupied": false,
+    "hotspot": false
+  },
   "reporthost": {
     "target_ip": "127.0.0.1",
     "target_port": 1880,
