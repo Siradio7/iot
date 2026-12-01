@@ -95,9 +95,11 @@
 // Reporting periodique en MQTT (publication du meme statut JSON sur un topic) :
 // valeurs au demarrage, modifiables depuis la page d'administration (POST /targetmqtt).
 // sp = periode en secondes, 0 = pas de reporting. "" = aucun broker choisi.
-// Par defaut : le broker du sujet (un nom, pas une IP qui peut changer). En salle, sur le
-// WiFi IOT sans Internet, saisir le broker de l'enseignant dans le formulaire de la page.
-#define MQTT_BROKER           "test.mosquitto.org"
+// Par defaut : AUCUN broker. Un broker injoignable (test.mosquitto.org sur le WiFi IOT
+// sans Internet) ferait bloquer loop() plusieurs secondes a chaque essai de connexion
+// (DNS + TCP, toutes les MQTT_RECONNECT_PERIOD ms) et ralentirait la regulation.
+// Saisir le broker dans le formulaire « Reporting MQTT » : topic et periode sont deja prets.
+#define MQTT_BROKER           ""
 #define MQTT_PORT             1883
 #define MQTT_TOPIC            "uca/iot/piscine"
 #define MQTT_SP               10

@@ -148,7 +148,7 @@ Test du retour vers l'ESP sans Node-RED : bridge arrêté, moniteur série d'Ard
 
 ### 8. Piscines : carte, position, hotspot, anti-triche (TP géolocalisation)
 
-Préparation : Mac et ESP sur le même réseau que le broker (en salle, WiFi `IOT` et broker de l'enseignant), `MQTT_BROKER` réglé dans `nodered/.env`, Node-RED relancé (`docker compose up -d`), broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP si ce n'est pas `test.mosquitto.org`.
+Préparation : Mac et ESP sur le même réseau que le broker (en salle, WiFi `IOT` et broker de l'enseignant), `MQTT_BROKER` réglé dans `nodered/.env`, Node-RED relancé (`docker compose up -d`), broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP (aucun broker par défaut).
 
 | Test | Attendu |
 | --- | --- |
@@ -420,7 +420,7 @@ docker run -d --name broker -p 1883:1883 eclipse-mosquitto mosquitto -c /mosquit
 
 Configuration (équivalent macOS de `/etc/mosquitto/` du TP) : `/opt/homebrew/etc/mosquitto/mosquitto.conf` (persistance, logs, `include_dir`) et `/opt/homebrew/etc/mosquitto/conf.d/gm.conf` (`listener 1883` sur toutes les interfaces, `allow_anonymous true`). Après une modification : `brew services restart mosquitto`.
 
-**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : `test.mosquitto.org`, 1883, `uca/iot/piscine`, 10 s ; ce qui est saisi dans le formulaire n'est pas sauvegardé (retour à `config.h` au redémarrage). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs).
+**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : aucun broker (reporting MQTT inactif), 1883, `uca/iot/piscine`, 10 s ; ce qui est saisi dans le formulaire n'est pas sauvegardé (retour à `config.h` au redémarrage). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs).
 
 Points d'attention :
 
@@ -502,7 +502,7 @@ La carte du prof (flow `mapflow.json`, palette `node-red-contrib-web-worldmap`) 
 
 Sans la section `piscine`, `json adapt` s'arrête sur une erreur et **aucun marqueur n'apparaît**.
 
-Au démarrage, `config.h` donne le broker du sujet `test.mosquitto.org`, le topic `uca/iot/piscine` et une période de 10 s. Le broker n'est pas une adresse IP fixe : en salle, sur le WiFi `IOT` (sans Internet), saisir l'adresse du broker de l'enseignant dans le formulaire « Reporting MQTT » de la page. Quand le hotspot ou l'occupation change, ou après un `PUT /gps`, l'ESP publie aussitôt (au plus une publication anticipée toutes les 2 s) : le marqueur change de couleur ou de place sans attendre la période.
+Au démarrage, `config.h` ne donne **aucun broker** (le topic `uca/iot/piscine` et la période de 10 s sont prêts) : l'ESP ne publie rien tant que le broker n'est pas saisi dans le formulaire « Reporting MQTT » de la page (en salle, l'adresse du broker de l'enseignant). Un broker par défaut injoignable, comme `test.mosquitto.org` sur le WiFi `IOT` sans Internet, ferait bloquer `loop()` plusieurs secondes à chaque essai de connexion (toutes les 5 s) et ralentirait la régulation. Quand le hotspot ou l'occupation change, ou après un `PUT /gps`, l'ESP publie aussitôt (au plus une publication anticipée toutes les 2 s) : le marqueur change de couleur ou de place sans attendre la période.
 
 ### Position de la piscine (API)
 
