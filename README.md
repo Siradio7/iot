@@ -168,13 +168,14 @@ iot/
 ├── http_server.h/.cpp       serveur HTTP asynchrone : page d'administration et API
 ├── reporting.h/.cpp         reporting périodique : POST /esp?mac=... vers Node-RED
 ├── mqtt_reporting.h/.cpp    reporting périodique en MQTT : publication du statut sur un topic
+├── hotspot.h/.cpp           hotspot « at the edge » : piscines voisines (Haversine)
 ├── manual_control.h/.cpp    forçage manuel chauffage / climatisation (/set)
 ├── wifi_secrets.example.h   modèle du fichier local wifi_secrets.h (mot de passe WiFi, ignoré par Git)
 ├── data/                    fichiers envoyés dans la mémoire flash de l'ESP (LittleFS)
 │   ├── index.html           page d'administration (placeholders %...%)
 │   └── esp.css
 ├── mqtt_full/               exemple MQTT du TP (sketch autonome, compilé à part)
-├── mqtt_python/             client MQTT en Python (paho-mqtt)
+├── mqtt_python/             client MQTT et serveur de surveillance anti-triche (Python, paho-mqtt)
 ├── validator/               validateur JSON (Node.js, Ajv)
 │   ├── schema.json
 │   ├── validator.js
@@ -228,6 +229,7 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 | `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
 | `reporting` | Cible du reporting (ip, port, période) et envoi du `POST /esp?mac=...` depuis `loop()`. |
 | `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. |
+| `hotspot` | Mémorise la dernière température et la position des autres piscines reçues sur le topic MQTT et décide si la nôtre est un hotspot (distance de Haversine, rayon réglable). Indépendant d'Arduino : testable sur ordinateur. |
 | `manual_control` | Forçage `on` / `off` / `auto` du chauffage et de la climatisation. |
 | `wifi_utils` | Connexion WiFi au meilleur point d'accès connu (`wificonnect_multi` du cours) et affichage de son état. |
 
@@ -350,8 +352,8 @@ Quand le WiFi est connecté, l'ESP démarre un serveur HTTP sur le port 80 (son 
 | --- | --- |
 | `GET /` | Page d'administration : identité, lieu, réseau, capteurs, actionneurs, seuils, formulaire de reporting. Les `%PLACEHOLDERS%` sont remplacés par `processor()` ; température, lumière et incendie sont ensuite rafraîchis toutes les 2 s par `fetch('/value?...')`. |
 | `POST /target` | Paramètres `ip`, `port`, `sp` (période en secondes, `0` = arrêt). Réponse : la page mise à jour, ou `400` si une valeur est invalide. |
-| `GET /value?temperature&light` | Valeurs demandées en JSON : `{"temperature":23.4,"light":843}`. Noms possibles : `temperature`, `light`, `fire`, `ht`, `lt`. Nom inconnu : `404`. `503` avant la première mesure. |
-| `GET /set?cool=on` | Paramètres : `cool` et `heat` (`on`, `off`, `auto`), `lt` et `ht` (seuils, mêmes règles que le dashboard). Paramètre inconnu : `404` ; valeur invalide : `400`, sans rien modifier. |
+| `GET /value?temperature&light` | Valeurs demandées en JSON : `{"temperature":23.4,"light":843}`. Noms possibles : `temperature`, `light`, `fire`, `ht`, `lt`, `radius`, `hotspot` (voir [Hotspot](#hotspot-edge-computing)). Nom inconnu : `404`. `503` avant la première mesure. |
+| `GET /set?cool=on` | Paramètres : `cool` et `heat` (`on`, `off`, `auto`), `lt` et `ht` (seuils, mêmes règles que le dashboard), `radius` (rayon du hotspot en km, 0,1 à 1000). Paramètre inconnu : `404` ; valeur invalide : `400`, sans rien modifier. |
 
 Le forçage est repris par la régulation à chaque mesure : `cool=on` allume la climatisation (LED verte, ventilateur, bande rouge) quelle que soit la température, `cool=off` l'éteint même si elle devrait fonctionner, `auto` rend la main à la régulation. La climatisation l'emporte sur le chauffage s'ils sont forcés tous les deux. L'incendie arrête toujours le ventilateur.
 
@@ -411,7 +413,7 @@ mosquitto_sub -h localhost -v -t '$SYS/broker/clients/#'                    # cl
 **Client Python** (`mqtt_python/client.py`, paho-mqtt 2.x) :
 
 ```bash
-python3 -m venv mqtt_python/.venv && mqtt_python/.venv/bin/pip install paho-mqtt
+python3 -m venv mqtt_python/.venv && mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt
 mqtt_python/.venv/bin/python mqtt_python/client.py --topic uca/iot/master --count 0
 ```
 
@@ -423,10 +425,11 @@ Chaque mesure produit une ligne JSON au format imposé par le cours, construite 
 {
   "status": {"temperature": 25.5, "light": 520, "regul": "HALT", "fire": false,
              "heat": "OFF", "cold": "OFF", "fanspeed": 0},
-  "location": {"room": "312", "gps": {"lat": 43.62454, "lon": 7.050628}, "address": "Les lucioles"},
+  "location": {"room": "312", "gps": {"lat": 43.61721981687393, "lon": 7.066325752301166}, "address": "Les lucioles"},
   "regul": {"lt": 25, "ht": 26},
-  "info": {"ident": "ESP32", "user": "GR_F", "loc": "A Biot"},
+  "info": {"ident": "P_22410894", "user": "GR_F", "loc": "A Biot"},
   "net": {"uptime": "NOP", "ssid": "NOP", "mac": "NOP", "ip": "NOP"},
+  "piscine": {"occupied": false, "hotspot": false},
   "reporthost": {"target_ip": "0.0.0.0", "target_port": 1880, "sp": 0}
 }
 ```
@@ -440,11 +443,86 @@ Chaque mesure produit une ligne JSON au format imposé par le cours, construite 
 | `status.heat` / `status.cold` | `ON` / `OFF` |
 | `status.fanspeed` | PWM du ventilateur (0 à 255) |
 | `regul.lt` / `regul.ht` | seuils bas / haut **actuellement appliqués** |
-| `location`, `info` | constantes définies dans `config.h` |
+| `location`, `info` | constantes définies dans `config.h` ; `info.ident` = `P_<numéro étudiant>`, nom du marqueur de la piscine sur la carte |
+| `piscine.occupied` | présence autour de la piscine : luminosité moyennée sous `SEUIL_OCCUPATION_LUMIERE` (1500, capteur inversé) |
+| `piscine.hotspot` | `true` si la piscine est plus chaude que toutes les autres dans le rayon (voir [Hotspot](#hotspot-edge-computing)) |
 | `reporthost` | cible courante du reporting HTTP (`0.0.0.0`, port 1880, `sp` = 0 au démarrage) |
 | `net` | si le WiFi est connecté : `ssid`, `ip`, `mac` réels ; sinon `NOP`. `uptime` : secondes depuis le démarrage |
 
 Choix d'interprétation du modèle (à confirmer avec l'enseignant) : la signification de `status.regul`, `fanspeed` en PWM plutôt qu'en tours par minute, `net` à `NOP` sans WiFi, `reporthost` = cible du reporting HTTP.
+
+### Carte des piscines (TP géolocalisation)
+
+La carte du prof (flow `mapflow.json`, palette `node-red-contrib-web-worldmap`) écoute le topic **`uca/iot/piscine`** et transforme chaque statut en marqueur avec sa fonction `json adapt` :
+
+- `info.ident` → nom du marqueur, **unique sur la carte** (`P_22410894`) ;
+- `location.gps.lat` / `lon` → position ;
+- `piscine.hotspot` → marqueur rouge (`true`) ou bleu ; `piscine.occupied` → pile pleine ou vide.
+
+Sans la section `piscine`, `json adapt` s'arrête sur une erreur et **aucun marqueur n'apparaît**. Pour publier sur la carte : formulaire « Reporting MQTT » de l'ESP avec le topic `uca/iot/piscine` et le broker utilisé par la carte.
+
+### Hotspot (edge computing)
+
+L'ESP décide **lui-même** s'il est un hotspot, sans serveur central : il s'abonne au topic où il publie (`uca/iot/piscine`), garde la dernière température et la position de chaque **autre** piscine (`info.ident` différent du nôtre), puis à chaque mesure :
+
+```text
+hotspot = ma température > celle de TOUTES les autres piscines à moins de rayon km
+```
+
+- Distance calculée avec la **formule de Haversine** (`hotspot_distance_km`).
+- Rayon : 10 km au démarrage (`HOTSPOT_RAYON_KM`), modifiable par `GET /set?radius=5`, lu par `GET /value?radius`, affiché dans la page d'administration.
+- Égalité de température : pas de hotspot. Sans aucune voisine dans le rayon : hotspot (aucune n'est plus chaude).
+- Une piscine qui ne publie plus depuis 5 min est oubliée (`HOTSPOT_EXPIRATION`) ; messages invalides, sans position ou avec une température de -127 ignorés.
+- Effets : `piscine.hotspot` dans le JSON (marqueur **rouge** sur la carte, bleu sinon), **LED 2 allumée**. La LED 2 est partagée avec l'alerte incendie : elle s'allume en cas d'incendie **ou** de hotspot.
+- Le moniteur série affiche chaque changement : `Hotspot : OUI (2 piscine(s) a moins de 10.0 km)`.
+- **Diagnostic** : `GET /value?hotspot` explique la décision (dernière mesure) :
+
+  ```json
+  {"hotspot":false,"voisines":7,"plus_chaude":26.5,"connues":9,"radius":10}
+  ```
+
+  `voisines` = piscines dans le rayon, `plus_chaude` = la plus haute de leurs températures (`null` s'il n'y en a aucune), `connues` = piscines reçues sur le topic, dans le rayon ou non. `connues` à 0 : l'ESP ne reçoit rien (reporting MQTT non configuré, mauvais broker ou mauvais topic). `plus_chaude` ≥ notre température : une voisine est au moins aussi chaude, pas de hotspot.
+
+**Tester sans les autres groupes** (broker local du Mac, formulaire MQTT de l'ESP : broker = IP du Mac, topic `uca/iot/piscine`) : publier de fausses piscines à ~6 km (Antibes) et ~19 km (Nice) :
+
+```bash
+# voisine plus froide (15 °C) à 6 km : l'ESP devient hotspot
+mosquitto_pub -h localhost -t uca/iot/piscine -m '{"status":{"temperature":15},"location":{"gps":{"lat":43.5808,"lon":7.1251}},"info":{"ident":"P_test_antibes"}}'
+# voisine plus chaude (40 °C) à 6 km : l'ESP n'est plus hotspot
+mosquitto_pub -h localhost -t uca/iot/piscine -m '{"status":{"temperature":40},"location":{"gps":{"lat":43.5808,"lon":7.1251}},"info":{"ident":"P_test_antibes"}}'
+# piscine très chaude à 19 km : ignorée avec le rayon de 10 km, comptée après /set?radius=25
+mosquitto_pub -h localhost -t uca/iot/piscine -m '{"status":{"temperature":50},"location":{"gps":{"lat":43.7102,"lon":7.2620}},"info":{"ident":"P_test_nice"}}'
+```
+
+Ne pas publier ces fausses piscines sur le broker de la promo : elles apparaîtraient sur la carte de tout le monde.
+
+### Surveillance anti-triche du hotspot
+
+`mqtt_python/surveillance.py` est un serveur Python abonné à `uca/iot/piscine` qui vérifie que personne ne triche :
+
+| Contrôle | Alerte |
+| --- | --- |
+| **Hotspot** recalculé avec les règles de l'ESP (Haversine, rayon officiel 10 km, strictement plus chaud, seul = hotspot) | `TRICHE` si une piscine se déclare hotspot alors qu'une voisine est au moins aussi chaude ; `SUSPECT` si elle ne se déclare pas hotspot alors qu'elle l'est |
+| **Schéma** JSON (`validator/schema.json`) | `SUSPECT`, une fois par nouvel ensemble d'erreurs |
+| **Identifiant usurpé** : même `info.ident` publié par plusieurs adresses MAC | `TRICHE` |
+| **Température irréaliste** : hors de [-10 ; 60] °C, ou saut d'au moins 5 °C en moins de 60 s pour un même ESP | `SUSPECT` |
+
+Pour ne **jamais accuser à tort**, le hotspot n'est pas jugé pendant les 60 premières secondes du serveur, ni pour un ESP dont l'`uptime` est inférieur à 60 s (il ne connaît pas encore les autres), ni quand la réponse dépend d'une publication de moins de 3 s (pas encore reçue par l'ESP). Une triche n'est retenue qu'après **3 messages contradictoires d'affilée**. Un retour à la normale est signalé (`INFO`).
+
+```bash
+mqtt_python/.venv/bin/pip install -r mqtt_python/requirements.txt         # paho-mqtt et jsonschema
+mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker 10.0.1.69
+```
+
+Il affiche chaque alerte au moment où elle survient, puis toutes les 30 s un tableau des piscines actives (température, hotspot déclaré / recalculé, voisines, état). Options : `--radius`, `--confirm`, `--warmup`, `--report`, `--log alertes.jsonl` (trace des alertes), `--alert-topic T` (publie aussi les alertes en JSON sur le topic `T` ; rien n'est publié par défaut). Arrêt : `Ctrl+C`.
+
+Les règles sont dans `surveillance_core.py`, sans réseau, testées par `test_surveillance.py` (triche confirmée, démarrage, publication récente, égalité, hors rayon, expiration, usurpation, sauts, schéma) :
+
+```bash
+cd mqtt_python && .venv/bin/python -m unittest test_surveillance -v
+```
+
+Limite : le rayon de 10 km est la règle officielle. Une piscine qui a changé son rayon par `/set?radius=` sera signalée si son hotspot diffère de celui calculé avec 10 km.
 
 ## Validateur JSON
 

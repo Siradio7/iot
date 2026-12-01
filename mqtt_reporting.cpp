@@ -23,6 +23,8 @@ static int activePort = MQTT_PORT;
 static char activeTopic[MQTT_TOPIC_MAX] = "";
 static int activePeriod = 0;
 
+static MqttMessageHandler messageHandler = nullptr;
+
 static bool sendNow = false;              // premiere publication immediate apres un changement
 static unsigned long lastSend = 0;
 static unsigned long lastConnectTry = 0;
@@ -62,10 +64,22 @@ static bool valid_topic(const String& topic) {
     return true;
 }
 
+// Callback de PubSubClient : appele par mqttclient.loop(), donc dans loop()
+static void on_mqtt_message(char* topic, byte* payload, unsigned int length) {
+    if (messageHandler != nullptr) {
+        messageHandler(topic, (const char*)payload, length);
+    }
+}
+
+void mqtt_reporting_on_message(MqttMessageHandler handler) {
+    messageHandler = handler;
+}
+
 void mqtt_reporting_init() {
     // Le statut JSON fait ~450 octets : bien plus que les 256 octets par defaut
     // de PubSubClient (en-tete et topic compris). Sans ceci, publish() echoue.
-    mqttclient.setBufferSize(MQTT_BUFFER_SIZE);
+    mqttclient.setBufferSize(MQTT_BUFFER_SIZE);   // vaut aussi pour les messages recus
+    mqttclient.setCallback(on_mqtt_message);
     lastSend = millis();
 }
 
@@ -169,8 +183,13 @@ static void connect_if_needed() {
     // Pas de user / mot de passe : broker anonyme (allow_anonymous true)
     if (mqttclient.connect(clientId.c_str())) {
         Serial.printf("MQTT connecte a %s:%d (clientId %s)\n", activeBroker, activePort, clientId.c_str());
-        // Pas d'abonnement pour l'instant : l'ESP ne fait que publier son statut.
-        // Un abonnement se ferait ICI, pour etre refait a chaque reconnexion.
+        // Abonnement au topic ou l'on publie (statuts des autres piscines, pour le hotspot).
+        // Fait ICI pour etre refait a chaque reconnexion. QoS 0 : on garde la derniere valeur.
+        if (mqttclient.subscribe(activeTopic, 0)) {
+            Serial.printf("MQTT abonne a %s\n", activeTopic);
+        } else {
+            Serial.printf("MQTT : abonnement a %s impossible\n", activeTopic);
+        }
     } else {
         // -4 timeout, -2 connexion TCP impossible, 2 clientId refuse, 5 non autorise
         Serial.printf("MQTT : connexion a %s:%d impossible (rc=%d), nouvel essai dans %d s\n",

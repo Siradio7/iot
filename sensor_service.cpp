@@ -172,3 +172,7 @@ const char* sensor_service_state_name(EtatRegulation state) {
             return "REPOS";
     }
 }
+
+bool sensor_service_occupied(int luminosite) {
+    return luminosite < SEUIL_OCCUPATION_LUMIERE;
+}

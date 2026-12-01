@@ -4,6 +4,7 @@
 #include "manual_control.h"
 #include "reporting.h"
 #include "mqtt_reporting.h"
+#include "hotspot.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -21,6 +22,19 @@ static volatile int lastLight = 0;
 static volatile EtatRegulation lastState = REPOS;
 static volatile int lastFanSpeed = 0;
 static volatile bool lastFire = false;
+
+// Dernier calcul du hotspot : ecrit par loop(), lu par /value?hotspot
+static volatile bool lastHotspot = false;
+static volatile int lastNeighbours = 0;
+static volatile float lastHottest = 0;
+static volatile int lastKnown = 0;
+
+void http_server_update_hotspot(bool hotspot, int voisines, float plusChaude, int connues) {
+    lastHotspot = hotspot;
+    lastNeighbours = voisines;
+    lastHottest = plusChaude;
+    lastKnown = connues;
+}
 
 void http_server_update(SensorData data, EtatRegulation etat, int fanSpeed, bool fireDetected) {
     lastTemperature = data.temperature;
@@ -61,6 +75,7 @@ static String processor(const String& var) {
     if (var == "COOL_MODE") return manual_name(manual_cool());
     if (var == "HEAT_MODE") return manual_name(manual_heat());
 
+    if (var == "RADIUS") return String(hotspot_radius(), 1);
     if (var == "LT") return String(sensor_service_low_threshold(), 1);
     if (var == "HT") return String(sensor_service_high_threshold(), 1);
 
@@ -93,6 +108,21 @@ static bool add_value(JsonDocument& doc, const String& name) {
         doc[name] = sensor_service_high_threshold();
     } else if (name == "lt") {
         doc[name] = sensor_service_low_threshold();
+    } else if (name == "radius") {
+        doc[name] = hotspot_radius();
+    } else if (name == "hotspot") {
+        // Pour comprendre la decision : combien de voisines, et la plus chaude d'entre elles
+        doc["hotspot"] = lastHotspot;
+        doc["voisines"] = lastNeighbours;
+
+        if (lastNeighbours > 0) {
+            doc["plus_chaude"] = lastHottest;
+        } else {
+            doc["plus_chaude"] = nullptr;   // aucune piscine dans le rayon
+        }
+
+        doc["connues"] = lastKnown;
+        doc["radius"] = hotspot_radius();
     } else {
         return false;
     }
@@ -103,7 +133,7 @@ static bool add_value(JsonDocument& doc, const String& name) {
 // GET /value?temperature&light -> {"temperature":23.4,"light":843}
 static void handle_value(AsyncWebServerRequest* request) {
     if (request->params() == 0) {
-        request->send(400, "text/plain", "Parametres attendus : temperature, light, fire, ht, lt");
+        request->send(400, "text/plain", "Parametres attendus : temperature, light, fire, ht, lt, radius, hotspot");
         return;
     }
 
@@ -120,7 +150,8 @@ static void handle_value(AsyncWebServerRequest* request) {
     }
 
     // Les mesures n'existent qu'apres la premiere periode de mesure
-    if (!measured && (doc["temperature"].is<float>() || doc["light"].is<int>() || doc["fire"].is<bool>())) {
+    if (!measured && (doc["temperature"].is<float>() || doc["light"].is<int>() || doc["fire"].is<bool>()
+                      || doc["hotspot"].is<bool>())) {
         request->send(503, "text/plain", "Pas encore de mesure");
         return;
     }
@@ -133,7 +164,7 @@ static void handle_value(AsyncWebServerRequest* request) {
 // GET /set?cool=on&heat=auto&lt=22&ht=25
 static void handle_set(AsyncWebServerRequest* request) {
     if (request->params() == 0) {
-        request->send(400, "text/plain", "Parametres attendus : cool, heat (on/off/auto), lt, ht");
+        request->send(400, "text/plain", "Parametres attendus : cool, heat (on/off/auto), lt, ht, radius (km)");
         return;
     }
 
@@ -141,7 +172,7 @@ static void handle_set(AsyncWebServerRequest* request) {
     for (size_t i = 0; i < request->params(); i++) {
         String name = request->getParam(i)->name();
 
-        if (name != "cool" && name != "heat" && name != "lt" && name != "ht") {
+        if (name != "cool" && name != "heat" && name != "lt" && name != "ht" && name != "radius") {
             request->send(404, "text/plain", "Parametre inconnu : " + name);
             return;
         }
@@ -152,6 +183,7 @@ static void handle_set(AsyncWebServerRequest* request) {
     float low = sensor_service_low_threshold();
     float high = sensor_service_high_threshold();
     bool changeThresholds = false;
+    float radius = hotspot_radius();
 
     for (size_t i = 0; i < request->params(); i++) {
         String name = request->getParam(i)->name();
@@ -179,20 +211,33 @@ static void handle_set(AsyncWebServerRequest* request) {
                 return;
             }
 
-            if (name == "lt") {
-                low = number;
+            if (name == "radius") {
+                radius = number;
             } else {
-                high = number;
-            }
+                if (name == "lt") {
+                    low = number;
+                } else {
+                    high = number;
+                }
 
-            changeThresholds = true;
+                changeThresholds = true;
+            }
         }
+    }
+
+    // Rayon verifie AVANT d'appliquer les seuils : une requete invalide ne change rien
+    if (!(radius >= HOTSPOT_RAYON_MIN && radius <= HOTSPOT_RAYON_MAX)) {
+        request->send(400, "text/plain", "radius : rayon en km entre " + String(HOTSPOT_RAYON_MIN, 1)
+                                         + " et " + String(HOTSPOT_RAYON_MAX, 0));
+        return;
     }
 
     if (changeThresholds && !sensor_service_set_thresholds(low, high)) {
         request->send(400, "text/plain", "Seuils hors limites ou lt >= ht");
         return;
     }
+
+    hotspot_set_radius(radius);
 
     manual_set_cool(cool);
     manual_set_heat(heat);
@@ -202,6 +247,7 @@ static void handle_set(AsyncWebServerRequest* request) {
     doc["heat"] = manual_name(heat);
     doc["lt"] = sensor_service_low_threshold();
     doc["ht"] = sensor_service_high_threshold();
+    doc["radius"] = hotspot_radius();
 
     String body;
     serializeJson(doc, body);

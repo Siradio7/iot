@@ -7,7 +7,7 @@
 #include <ArduinoJson.h>
 
 // Construit le statut de l'ESP au format JSON du cours
-// (sections status, location, regul, info, net, reporthost)
-JsonDocument makeJSON_fromstatus(SensorData data, EtatRegulation etat, int fanSpeed, bool fireDetected);
+// (sections status, location, regul, info, net, piscine, reporthost)
+JsonDocument makeJSON_fromstatus(SensorData data, EtatRegulation etat, int fanSpeed, bool fireDetected, bool hotspot);
 
 #endif
