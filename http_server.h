@@ -8,6 +8,8 @@
 //                                  hotspot : etat, voisines, plus_chaude, connues)
 //   GET  /set?cool=on&lt=22         positionne la regulation (cool, heat : on/off/auto ; lt, ht : seuils ;
 //                                  radius : rayon du hotspot en km)
+//   PUT  /gps  {"lat":..,"lon":..}  change la position de la piscine (corps JSON, Content-Type: application/json)
+//   GET  /location/value?gps       position courante en JSON : {"lat":..,"lon":..}
 //
 // Les handlers tournent dans la tache reseau : ils ne lisent jamais un capteur
 // (delay/yield interdits), ils renvoient la derniere mesure memorisee par loop().

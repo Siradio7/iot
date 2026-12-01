@@ -46,4 +46,9 @@ bool mqtt_reporting_due();
 // Publie body sur le topic choisi (QoS 0)
 void mqtt_reporting_send(const String& body);
 
+// Demande une publication anticipee, sans attendre la fin de la periode (hotspot ou
+// occupation qui change : la carte change de couleur tout de suite).
+// Au plus une toutes les MQTT_MIN_SEND_INTERVAL ms.
+void mqtt_reporting_send_soon();
+
 #endif

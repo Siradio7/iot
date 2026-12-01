@@ -17,6 +17,7 @@
 #include "reporting.h"
 #include "mqtt_reporting.h"
 #include "hotspot.h"
+#include "location.h"
 #include "manual_control.h"
 
 // Statut d'une autre piscine recu sur le topic MQTT : memorise pour le calcul du hotspot
@@ -53,6 +54,7 @@ void setup() {
     mqtt_reporting_init();
     hotspot_init(INFO_IDENT);                       // nos propres publications seront ignorees
     mqtt_reporting_on_message(on_piscine_message);
+    location_init();                                // position de la piscine (config.h, puis PUT /gps)
 
     // Serveur HTTP : page d'administration et API (necessite LittleFS et le WiFi)
     http_server_init();
@@ -105,15 +107,27 @@ void loop() {
     // Hotspot "at the edge" : plus chaude que toutes les autres piscines dans le rayon
     int voisines = 0;
     float plusChaude = 0;
-    bool hotspot = hotspot_compute(data.temperature, LOCATION_LAT, LOCATION_LON, millis(), &voisines, &plusChaude);
+    double lat, lon;
+    location_get(&lat, &lon);                       // position courante (config.h ou PUT /gps)
+    bool hotspot = hotspot_compute(data.temperature, lat, lon, millis(), &voisines, &plusChaude);
+    bool occupee = sensor_service_occupied(data.luminosite);
     static bool hotspotPrecedent = false;
+    static bool occupeePrecedente = false;
 
     http_server_update_hotspot(hotspot, voisines, plusChaude, hotspot_known(millis()));
 
     if (hotspot != hotspotPrecedent) {
         Serial.printf("Hotspot : %s (%d piscine(s) a moins de %.1f km)\n",
                       hotspot ? "OUI" : "non", voisines, hotspot_radius());
+    }
+
+    // Changement de hotspot ou d'occupation : publication sans attendre la periode,
+    // pour que le marqueur de la carte change aussitot (et reste rouge tant que
+    // la piscine est la plus chaude)
+    if (hotspot != hotspotPrecedent || occupee != occupeePrecedente) {
+        mqtt_reporting_send_soon();
         hotspotPrecedent = hotspot;
+        occupeePrecedente = occupee;
     }
 
     // Actionneurs

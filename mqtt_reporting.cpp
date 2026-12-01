@@ -215,7 +215,13 @@ bool mqtt_reporting_due() {
         return false;
     }
 
-    return sendNow || (millis() - lastSend >= (unsigned long)activePeriod * 1000UL);
+    unsigned long elapsed = millis() - lastSend;
+
+    return (sendNow && elapsed >= MQTT_MIN_SEND_INTERVAL) || elapsed >= (unsigned long)activePeriod * 1000UL;
+}
+
+void mqtt_reporting_send_soon() {
+    sendNow = true;
 }
 
 void mqtt_reporting_send(const String& body) {

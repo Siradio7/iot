@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "reporting.h"
+#include "location.h"
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -21,8 +22,10 @@ JsonDocument makeJSON_fromstatus(SensorData data, EtatRegulation etat, int fanSp
     JsonObject location = doc["location"].to<JsonObject>();
     location["room"] = LOCATION_ROOM;
     JsonObject gps = location["gps"].to<JsonObject>();
-    gps["lat"] = LOCATION_LAT;
-    gps["lon"] = LOCATION_LON;
+    double lat, lon;
+    location_get(&lat, &lon);   // position courante : config.h ou PUT /gps
+    gps["lat"] = lat;
+    gps["lon"] = lon;
     location["address"] = LOCATION_ADDRESS;
 
     JsonObject regul = doc["regul"].to<JsonObject>();
