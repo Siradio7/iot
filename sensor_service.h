@@ -36,6 +36,9 @@ int sensor_service_fan_speed(float temperature);
 // A appeler une fois par mesure valide.
 bool sensor_service_fire_detected(SensorData data);
 
+// Piscine occupee : luminosite moyenne sous SEUIL_OCCUPATION_LUMIERE (capteur inverse)
+bool sensor_service_occupied(int luminosite);
+
 // Nom lisible d'un etat (pour l'affichage)
 const char* sensor_service_state_name(EtatRegulation state);
 

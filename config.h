@@ -49,15 +49,29 @@
 #define COMMAND_BUFFER_SIZE 64       // caracteres maximum par commande
 
 // Modele JSON du cours : section info
-#define INFO_IDENT "ESP32"
+#define INFO_IDENT "P_22410894"   // proprietaire de la piscine : "P_" + numero etudiant (nom du marqueur, unique sur la carte)
 #define INFO_USER  "GR_F"
 #define INFO_LOC   "A Biot"
+
+// Piscine (TP geolocalisation) : presence detectee par la lumiere.
+// Capteur inverse : occupied = true si la luminosite moyenne est SOUS ce seuil (plus de lumiere).
+// ~2200 a l'eclairage de la salle ; une lampe ou une torche sur le capteur donne bien moins.
+#define SEUIL_OCCUPATION_LUMIERE 1500
+
+// Hotspot (TP geolocalisation, TODO 2) : la piscine est un hotspot si sa temperature
+// est strictement superieure a celle de toutes les autres piscines dans le rayon.
+// Le rayon est modifiable par l'API (GET /set?radius=10), en km.
+#define HOTSPOT_RAYON_KM     10.0
+#define HOTSPOT_RAYON_MIN     0.1
+#define HOTSPOT_RAYON_MAX  1000.0
+#define HOTSPOT_MAX_PISCINES   32      // piscines memorisees au maximum
+#define HOTSPOT_EXPIRATION 300000UL    // ms : piscine oubliee si elle ne publie plus depuis 5 min
 
 // Modele JSON du cours : section location
 #define LOCATION_ROOM    "312"
 #define LOCATION_ADDRESS "Les lucioles"
-#define LOCATION_LAT     43.62454
-#define LOCATION_LON     7.050628
+#define LOCATION_LAT     43.65762185501901
+#define LOCATION_LON     7.1525479077658884
 
 // Modele JSON du cours : section net ("NOP" si le WiFi n'est pas connecte)
 #define NET_NOP "NOP"

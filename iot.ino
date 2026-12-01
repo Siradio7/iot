@@ -16,7 +16,13 @@
 #include "http_server.h"
 #include "reporting.h"
 #include "mqtt_reporting.h"
+#include "hotspot.h"
 #include "manual_control.h"
+
+// Statut d'une autre piscine recu sur le topic MQTT : memorise pour le calcul du hotspot
+static void on_piscine_message(const char* topic, const char* payload, unsigned int length) {
+    hotspot_on_message(payload, length, millis());
+}
 
 EtatRegulation etatCourant = REPOS;  // conserve d'une mesure a l'autre pour l'hysteresis
 unsigned long dernierePrise = 0;     // instant (ms) de la derniere mesure
@@ -45,6 +51,8 @@ void setup() {
     led_strip_init();
     reporting_init();
     mqtt_reporting_init();
+    hotspot_init(INFO_IDENT);                       // nos propres publications seront ignorees
+    mqtt_reporting_on_message(on_piscine_message);
 
     // Serveur HTTP : page d'administration et API (necessite LittleFS et le WiFi)
     http_server_init();
@@ -94,10 +102,25 @@ void loop() {
         vitesse = 0;
     }
 
+    // Hotspot "at the edge" : plus chaude que toutes les autres piscines dans le rayon
+    int voisines = 0;
+    float plusChaude = 0;
+    bool hotspot = hotspot_compute(data.temperature, LOCATION_LAT, LOCATION_LON, millis(), &voisines, &plusChaude);
+    static bool hotspotPrecedent = false;
+
+    http_server_update_hotspot(hotspot, voisines, plusChaude, hotspot_known(millis()));
+
+    if (hotspot != hotspotPrecedent) {
+        Serial.printf("Hotspot : %s (%d piscine(s) a moins de %.1f km)\n",
+                      hotspot ? "OUI" : "non", voisines, hotspot_radius());
+        hotspotPrecedent = hotspot;
+    }
+
     // Actionneurs
     led_climatisation(etat == CLIMATISATION);
     led_radiateur(etat == CHAUFFAGE);
-    led_alerte_feu(incendie);
+    // LED 2 : incendie OU hotspot (la LED interne est partagee, cf README)
+    led_alerte_feu(incendie || hotspot);
     fan_set_speed(vitesse);
 
     // Bande LED : couleur selon la temperature, avec l'hysteresis de la regulation
@@ -119,7 +142,7 @@ void loop() {
     http_server_update(data, etat, vitesse, incendie);
 
     // Journalisation (une ligne JSON par mesure)
-    JsonDocument status = makeJSON_fromstatus(data, etat, vitesse, incendie);
+    JsonDocument status = makeJSON_fromstatus(data, etat, vitesse, incendie, hotspot);
     serializeJson(status, Serial);
     Serial.println();
 

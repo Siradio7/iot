@@ -2,6 +2,8 @@
 // reporting HTTP) sur un topic, via un broker. Broker, port, topic et periode
 // sont choisis depuis la page d'administration (formulaire POST /targetmqtt).
 //
+// L'ESP s'abonne aussi a ce topic pour recevoir les statuts des autres objets.
+//
 // L'ESP est un CLIENT MQTT (bibliotheque PubSubClient, synchrone) : tout le
 // travail reseau se fait dans loop(), jamais dans un handler HTTP.
 
@@ -10,8 +12,16 @@
 
 #include <Arduino.h>
 
+// Fonction appelee pour chaque message recu sur le topic (y compris nos propres
+// publications) : payload n'est PAS termine par '\0', utiliser length.
+typedef void (*MqttMessageHandler)(const char* topic, const char* payload, unsigned int length);
+
 // Valeurs de config.h (reporting inactif tant que sp vaut 0 ou qu'aucun broker n'est choisi)
 void mqtt_reporting_init();
+
+// L'ESP s'abonne au topic ou il publie (pour connaitre les autres piscines) :
+// chaque message recu est passe a handler, depuis mqtt_reporting_loop().
+void mqtt_reporting_on_message(MqttMessageHandler handler);
 
 // Nouvelle cible. Retourne false sans rien changer si un champ est invalide
 // (broker : nom ou IP sans espace ; port : 1 a 65535 ; topic : sans + ni # ;
