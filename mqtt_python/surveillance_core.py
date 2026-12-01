@@ -188,13 +188,17 @@ class Surveillance:
     def _check_schema(self, pool, doc):
         if self.validator is None:
             return []
-        errors = tuple(sorted(
-            ("/".join(str(p) for p in e.absolute_path) or "(racine)") + " : " + e.message
-            for e in self.validator.iter_errors(doc)))
+        found = sorted(((("/".join(str(p) for p in e.absolute_path) or "(racine)"), e.validator, e.message)
+                        for e in self.validator.iter_errors(doc)), key=lambda x: (x[0], x[1]))
+        # Signature SANS la valeur fautive : le message contient la valeur ("621 is not of type
+        # 'string'"), qui change à chaque publication (uptime...). Comparer les messages ferait
+        # réalerter à chaque message pour la même erreur.
+        errors = tuple((path, rule) for path, rule, _ in found)
         alerts = []
         if errors and errors != pool.schema_errors:           # une alerte par nouvel ensemble d'erreurs
             alerts.append(Alert(SUSPECT, "schema", pool.ident,
-                                f"JSON non conforme ({len(errors)} erreur(s)) : " + " ; ".join(errors[:3])))
+                                f"JSON non conforme ({len(found)} erreur(s)) : "
+                                + " ; ".join(f"{path} : {message}" for path, _, message in found[:3])))
         elif not errors and pool.schema_errors:
             alerts.append(Alert(INFO, "schema", pool.ident, "JSON de nouveau conforme"))
         pool.schema_errors = errors

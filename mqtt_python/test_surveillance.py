@@ -151,6 +151,16 @@ class SurveillanceTest(unittest.TestCase):
         self.assertEqual(self.s.process(json.dumps(doc), 110), [], "mêmes erreurs : pas de répétition")
         self.assertEqual(self.s.process("pas du json", 120)[0].kind, "schema")
 
+    def test_schema_meme_erreur_valeur_qui_change(self):
+        # Cas réel : uptime envoyé en nombre (621, 631, 641...) -> une seule alerte, pas une par message
+        alerts = []
+        for i, t in enumerate(range(100, 160, 10)):
+            doc = json.loads(status("P_22409555", 23.0, ANTIBES, True))   # seule : hotspot, cohérent
+            doc["net"]["uptime"] = 621 + 10 * i
+            alerts += self.s.process(json.dumps(doc), t)
+        self.assertEqual(kinds(alerts), [(SUSPECT, "schema", "P_22409555")])
+        self.assertIn("net/uptime", alerts[0].message)
+
     def test_rapport_trie(self):
         self.send(100, "P_antibes", 22.0, ANTIBES, False)
         self.send(101, "P_ici", 25.0, ICI, True)
