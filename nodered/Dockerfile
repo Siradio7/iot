@@ -5,4 +5,4 @@ FROM nodered/node-red:4.1
 RUN npm install --no-audit --no-fund \
     node-red-dashboard \
     node-red-contrib-ui-led \
-    node-red-contrib-web-worldmap
+    node-red-contrib-web-worldmap@5.9.2

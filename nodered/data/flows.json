@@ -1347,7 +1347,7 @@
         "type": "function",
         "z": "0d15b1eb48c222ce",
         "name": "json adapt",
-        "func": "/*\n* Ce node permet d'adapter le format json produit\n* par l'ESP a celui attendu par la map\n*/\nconst p = msg.payload;\n\n// Statut incomplet (autre modele de JSON, message de test...) : on l'ignore.\n// Sans ce test, la fonction plante (ex. pas de section \"piscine\") et aucun marqueur n'est dessine.\nif (!p || !p.info || !p.info.ident || !p.status || !p.location || !p.location.gps || !p.piscine) {\n    node.warn(\"Statut ignore (champs manquants) : \" + JSON.stringify(p).slice(0, 120));\n    return null;\n}\n\n// Gestion de l'occupation : pile pleine si quelqu'un est autour de la piscine\nconst busy = (p.piscine.occupied === true) ? \"battery-full\" : \"battery-empty\";\n\n// Hotspot : marqueur rouge, sinon bleu\nconst hsc = (p.piscine.hotspot === true) ? \"Red\" : \"Blue\";\n\nreturn {\n    topic: msg.topic,          // on garde le vieux topic\n    payload: {                 // payload adaptee au noeud worldmap\n        layer: \"swimming pools\",\n        name: p.info.ident,    // unique sur la carte : P_numeroetudiant\n        description: p.info.user,\n        unit: \"C\",\n        color: \"#000\",\n        value: p.status.temperature,\n        lat: p.location.gps.lat,\n        lon: p.location.gps.lon,\n        iconColor: hsc,\n        radius: 10000,\n        fillOpacity: 0.5,\n        icon: busy\n    }\n};",
+        "func": "/*\n* Ce node permet d'adapter le format json produit par l'ESP a celui attendu\n* par la map, et d'ajouter le lien WaterBnB (\"Louer\" / \"Partir\") au marqueur.\n*\n* Trois entrees, reconnues par msg.topic :\n*  - \"uca/iot/piscine\" : statut d'un ESP (objet JSON, via le noeud json)\n*  - \"waterbnb/cmd\"    : etat envoye par le serveur WaterBnB (noeud \"Lecture commande WaterBnB\")\n*  - \"clientform\"      : le client a change (formulaire) : toutes les piscines sont redessinees\n*\n* Le dernier statut et la derniere commande de chaque piscine sont gardes dans le\n* contexte du flow : les liens changent tout de suite, sans attendre le prochain statut.\n*/\n\n// Le broker est public : on ignore les ident qui contiennent autre chose\n// que des lettres, chiffres, \"_\" ou \"-\"\nconst IDENT_OK = /^[A-Za-z0-9_-]{1,32}$/;\nconst MAX_PISCINES = 200;   // garde-fou memoire (broker public)\n\nconst statuts = flow.get(\"statuts\") || {};     // ident -> dernier statut de l'ESP\nconst commandes = flow.get(\"commandes\") || {}; // ident -> occupied de la derniere commande\n\n// Texte affiche dans la popup de la carte (HTML) : jamais de balise venue de l'exterieur\nfunction echapper(texte) {\n    return String(texte).replace(/[&<>\"']/g, c => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", \"\\\"\": \"&quot;\", \"'\": \"&#39;\" })[c]);\n}\n\n// Adresse du serveur WaterBnB : variable d'environnement WATERBNB_URL (docker-compose.yml)\nfunction serveur() {\n    const url = env.get(\"WATERBNB_URL\") || \"http://localhost:1880\";\n    return String(url).replace(/\\/+$/, \"\");\n}\n\nfunction marqueur(ident) {\n    const p = statuts[ident];\n\n    if (!p) {\n        return null;   // position inconnue tant que l'ESP n'a pas publie son statut\n    }\n\n    // Occupee = statut de l'ESP OU derniere commande du serveur\n    const occupee = (p.piscine.occupied === true) || (commandes[ident] === true);\n    const client = flow.get(\"clientid\");\n\n    const m = {\n        layer: \"swimming pools\",\n        name: ident,                          // unique sur la carte : P_numeroetudiant\n        description: echapper(p.info.user),\n        unit: \"C\",\n        color: \"#000\",\n        value: p.status.temperature,\n        lat: p.location.gps.lat,\n        lon: p.location.gps.lon,\n        iconColor: (p.piscine.hotspot === true) ? \"Red\" : \"Blue\",   // hotspot : marqueur rouge\n        radius: 10000,\n        fillOpacity: 0.5,\n        icon: occupee ? \"battery-full\" : \"battery-empty\"            // pile pleine : occupee\n    };\n\n    if (client) {\n        // Piscine libre : demande d'entree (/open). Occupee : demande de depart (/close).\n        const route = occupee ? \"close\" : \"open\";\n        const texte = (occupee ? \"Partir de \" : \"Louer \") + ident + \" (client \" + client + \")\";\n\n        m.weblink = {\n            name: echapper(texte),\n            url: serveur() + \"/\" + route + \"?idu=\" + encodeURIComponent(client) + \"&idswp=\" + encodeURIComponent(ident),\n            target: \"_blank\"\n        };\n    }\n\n    // Toute propriete en plus est affichee dans la popup du marqueur. Elle est TOUJOURS\n    // envoyee : la carte garde les anciennes proprietes d'un marqueur mis a jour, une\n    // propriete absente ne serait donc pas effacee.\n    m.WaterBnB = client ? \"client : \" + echapper(client)\n                        : \"identifiez-vous (formulaire au-dessus de la carte) pour louer\";\n\n    return { topic: \"uca/iot/piscine\", payload: m };\n}\n\n// --- Le client a change : on redessine toutes les piscines connues ---\nif (msg.topic === \"clientform\") {\n    return [Object.keys(statuts).map(marqueur).filter(m => m !== null)];\n}\n\n// --- Commande du serveur WaterBnB ---\nif (msg.topic === \"waterbnb/cmd\") {\n    const c = msg.payload;\n\n    if (!c || !IDENT_OK.test(c.ident)) {\n        return null;\n    }\n\n    if (c.occupied === null) {\n        delete commandes[c.ident];            // message \"retained\" efface\n    } else if (commandes[c.ident] !== undefined || Object.keys(commandes).length < MAX_PISCINES) {\n        commandes[c.ident] = c.occupied;\n    }\n\n    flow.set(\"commandes\", commandes);\n\n    return marqueur(c.ident);\n}\n\n// --- Statut d'un ESP ---\nconst p = msg.payload;\n\n// Statut incomplet (autre modele de JSON, message de test...) : on l'ignore.\n// Sans ce test, la fonction plante (ex. pas de section \"piscine\") et aucun marqueur n'est dessine.\nif (!p || !p.info || !p.status || !p.location || !p.location.gps || !p.piscine\n    || typeof p.location.gps.lat !== \"number\" || typeof p.location.gps.lon !== \"number\") {\n    node.warn(\"Statut ignore (champs manquants) : \" + JSON.stringify(p).slice(0, 120));\n    return null;\n}\n\nconst ident = p.info.ident;\n\nif (typeof ident !== \"string\" || !IDENT_OK.test(ident)) {\n    node.warn(\"Statut ignore (ident refuse) : \" + JSON.stringify(ident).slice(0, 40));\n    return null;\n}\n\nif (statuts[ident] === undefined && Object.keys(statuts).length >= MAX_PISCINES) {\n    return null;\n}\n\nstatuts[ident] = p;\nflow.set(\"statuts\", statuts);\n\nreturn marqueur(ident);\n",
         "outputs": 1,
         "timeout": "",
         "noerr": 0,
@@ -1448,6 +1448,179 @@
         "info": "Modifications du flow fourni :\n- broker MQTT : celui du reste du flow (« Broker de la promo »), clientId généré par Node-RED\n  (le clientid fixe « GMM » du fichier d'origine provoquait des déconnexions mutuelles) ;\n- json adapt : ignore les statuts incomplets au lieu de planter, pile pleine/vide selon piscine.occupied.",
         "x": 170,
         "y": 80,
+        "wires": []
+    },
+    {
+        "id": "wbnb0000000000a0",
+        "type": "comment",
+        "z": "0d15b1eb48c222ce",
+        "name": "WaterBnB : identification du client, liens Louer / Partir, commandes du serveur",
+        "info": "Adresse du serveur : variable WATERBNB_URL (docker-compose.yml, nodered/.env).",
+        "x": 330,
+        "y": 560,
+        "wires": []
+    },
+    {
+        "id": "wbnb0000000000a1",
+        "type": "ui_form",
+        "z": "0d15b1eb48c222ce",
+        "name": "WaterBnB Client Identification",
+        "label": "WaterBnB Client Login (= numéro étudiant UCA)",
+        "group": "44825176ad0d422c",
+        "order": 1,
+        "width": 0,
+        "height": 0,
+        "options": [
+            {
+                "label": "Client ID",
+                "value": "clientid",
+                "type": "text",
+                "required": true,
+                "rows": null
+            }
+        ],
+        "formValue": {
+            "clientid": ""
+        },
+        "payload": "",
+        "submit": "submit",
+        "cancel": "cancel",
+        "topic": "clientform",
+        "topicType": "str",
+        "splitLayout": "",
+        "className": "",
+        "x": 200,
+        "y": 600,
+        "wires": [
+            [
+                "wbnb0000000000a2"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a2",
+        "type": "function",
+        "z": "0d15b1eb48c222ce",
+        "name": "Callback du formulaire d'identification",
+        "func": "// Callback du formulaire d'identification (noeud \"WaterBnB Client Identification\").\n// Stocke l'identifiant du client dans le flow (une variable \"globale\" au flow),\n// puis passe le message a \"json adapt\" pour mettre a jour les liens de toutes\n// les piscines tout de suite.\n//\n// https://stevesnoderedguide.com/node-red-variables\n\nif (msg.topic !== \"clientform\") {\n    return null;\n}\n\nconst saisi = (msg.payload && typeof msg.payload.clientid === \"string\") ? msg.payload.clientid.trim() : \"\";\n\nif (saisi === \"\" || saisi.length > 64) {\n    node.warn(\"Client ID vide ou trop long (64 caracteres maximum) : ignore\");\n    return null;\n}\n\nflow.set(\"clientid\", saisi);\nnode.status({ fill: \"green\", shape: \"dot\", text: \"client : \" + saisi });\n\nreturn msg;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 500,
+        "y": 600,
+        "wires": [
+            [
+                "f6ee11f246267cfb"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a3",
+        "type": "mqtt in",
+        "z": "0d15b1eb48c222ce",
+        "name": "uca/iot/piscine/+/cmd",
+        "topic": "uca/iot/piscine/+/cmd",
+        "qos": "1",
+        "datatype": "utf8",
+        "broker": "a1b2c3d4e5f60059",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 180,
+        "y": 660,
+        "wires": [
+            [
+                "wbnb0000000000a4"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a4",
+        "type": "function",
+        "z": "0d15b1eb48c222ce",
+        "name": "Lecture commande WaterBnB",
+        "func": "// Lecture du message de commande du serveur WaterBnB, publie sur\n// uca/iot/piscine/<ident>/cmd en message \"retained\" :\n//   {\"ident\":\"P_22410894\",\"occupied\":true,\"color\":\"red\"}\n//\n// SEUL endroit qui lit ce message : si le prof impose un autre format\n// (\"standard\" JSON), c'est ici qu'il faut changer la lecture.\n//\n// Sortie : {topic:\"waterbnb/cmd\", payload:{ident, occupied}} vers \"json adapt\".\n// occupied vaut null si le message \"retained\" a ete efface (message vide).\n\n// Le broker est public : on ignore les ident qui contiennent autre chose\n// que des lettres, chiffres, \"_\" ou \"-\"\nconst IDENT_OK = /^[A-Za-z0-9_-]{1,32}$/;\n\n// Topic attendu : uca/iot/piscine/<ident>/cmd\nconst parties = (typeof msg.topic === \"string\") ? msg.topic.split(\"/\") : [];\n\nif (parties.length !== 5 || parties[4] !== \"cmd\" || !IDENT_OK.test(parties[3])) {\n    return null;\n}\n\nconst ident = parties[3];\nconst texte = (typeof msg.payload === \"string\") ? msg.payload.trim() : \"\";\n\n// Message vide : le message garde par le broker a ete efface\nif (texte === \"\") {\n    return { topic: \"waterbnb/cmd\", payload: { ident: ident, occupied: null } };\n}\n\nlet cmd;\n\ntry {\n    cmd = JSON.parse(texte);\n} catch (e) {\n    node.warn(\"Commande ignoree (JSON invalide) sur \" + msg.topic);\n    return null;\n}\n\n// Le message doit concerner la piscine du topic, avec un vrai booleen\nif (cmd === null || typeof cmd !== \"object\" || cmd.ident !== ident || typeof cmd.occupied !== \"boolean\") {\n    node.warn(\"Commande ignoree (ident ou occupied incorrect) sur \" + msg.topic);\n    return null;\n}\n\nreturn { topic: \"waterbnb/cmd\", payload: { ident: ident, occupied: cmd.occupied } };\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 480,
+        "y": 660,
+        "wires": [
+            [
+                "f6ee11f246267cfb"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a5",
+        "type": "http in",
+        "z": "0d15b1eb48c222ce",
+        "name": "GET /open (test)",
+        "url": "/open",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 170,
+        "y": 740,
+        "wires": [
+            [
+                "wbnb0000000000a7"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a6",
+        "type": "http in",
+        "z": "0d15b1eb48c222ce",
+        "name": "GET /close (test)",
+        "url": "/close",
+        "method": "get",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 170,
+        "y": 780,
+        "wires": [
+            [
+                "wbnb0000000000a7"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a7",
+        "type": "function",
+        "z": "0d15b1eb48c222ce",
+        "name": "Fausses routes WaterBnB (JSON)",
+        "func": "// Fausses routes GET /open et GET /close, pour tester les liens de la carte\n// sans Internet (WATERBNB_URL=http://localhost:1880).\n// Elles repondent en JSON au meme format que le serveur WaterBnB :\n//   /open  : {\"granted\":\"YES\"|\"NO\",\"idu\",\"idswp\",\"reason\"}\n//   /close : {\"closed\":\"YES\"|\"NO\",\"idu\",\"idswp\",\"reason\"}  (pas de facture : aucune location reelle)\n// mais ne publient RIEN sur le broker : la piscine ne change pas d'etat.\n\nconst IDENT_OK = /^[A-Za-z0-9_-]{1,32}$/;\nconst route = (msg.req.path === \"/close\") ? \"close\" : \"open\";\nconst idu = (typeof msg.req.query.idu === \"string\") ? msg.req.query.idu : \"\";\nconst idswp = (typeof msg.req.query.idswp === \"string\") ? msg.req.query.idswp : \"\";\nconst ok = idu.trim() !== \"\" && IDENT_OK.test(idswp);\n\nmsg.payload = {};\nmsg.payload[route === \"close\" ? \"closed\" : \"granted\"] = ok ? \"YES\" : \"NO\";\nmsg.payload.idu = idu;\nmsg.payload.idswp = idswp;\nmsg.payload.reason = ok ? \"route de test Node-RED /\" + route + \" : rien n'est publie\"\n                        : \"parametres idu et idswp obligatoires (idswp : lettres, chiffres, _ ou -)\";\nmsg.statusCode = 200;\nmsg.headers = { \"Content-Type\": \"application/json; charset=utf-8\" };\n\nreturn msg;\n",
+        "outputs": 1,
+        "timeout": 0,
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 450,
+        "y": 760,
+        "wires": [
+            [
+                "wbnb0000000000a8"
+            ]
+        ]
+    },
+    {
+        "id": "wbnb0000000000a8",
+        "type": "http response",
+        "z": "0d15b1eb48c222ce",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 690,
+        "y": 760,
         "wires": []
     }
 ]

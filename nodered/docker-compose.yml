@@ -12,4 +12,8 @@ services:
       # Adresse du broker MQTT utilisee par le flow (noeud "Broker de la promo" : ${MQTT_BROKER}).
       # A regler dans nodered/.env (fichier local, ignore par Git) : MQTT_BROKER=<adresse>
       - MQTT_BROKER=${MQTT_BROKER:-test.mosquitto.org}
+      # Adresse du serveur WaterBnB utilisee par les liens Louer / Partir de la carte
+      # (noeud "json adapt"). Par defaut : les fausses routes /open et /close de Node-RED,
+      # pour tester les liens sans Internet. A regler dans nodered/.env : WATERBNB_URL=<url>
+      - WATERBNB_URL=${WATERBNB_URL:-http://localhost:1880}
     restart: unless-stopped
