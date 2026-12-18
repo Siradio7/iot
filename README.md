@@ -32,7 +32,7 @@ Sommaire :
 - [Structure du projet](#structure-du-projet) et [rôle des fichiers](#rôle-des-fichiers)
 - [Firmware Arduino](#firmware-arduino) : [régulation](#régulation), [détection d'incendie](#détection-dincendie), [serveur HTTP](#serveur-http-de-lesp-tp-http), [reporting MQTT](#reporting-mqtt-tp-mqtt), [JSON envoyé](#json-envoyé-par-lesp)
 - Piscines (TP géolocalisation) : [carte](#carte-des-piscines-tp-géolocalisation), [position (API)](#position-de-la-piscine-api), [hotspot](#hotspot-edge-computing), [surveillance anti-triche](#surveillance-anti-triche-du-hotspot)
-- [WaterBnB (location des piscines)](#waterbnb-location-des-piscines) : [côté ESP](#côté-esp--commande-du-serveur), [côté Node-RED](#côté-node-red--client-et-liens), [tests](#9-waterbnb--location-dune-piscine)
+- [WaterBnB (location des piscines)](#waterbnb-location-des-piscines) : [côté ESP](#côté-esp--commande-du-serveur), [côté Node-RED](#côté-node-red--client-et-liens), [dashboard MongoDB Charts](#dashboard-mongodb-charts), [tests](#9-waterbnb--location-dune-piscine)
 - [Validateur JSON](#validateur-json)
 - [Bridge et Node-RED](#bridge-et-node-red) : [tableau de bord](#tableau-de-bord), [retour vers l'ESP](#retour-vers-lesp-seuils-depuis-le-dashboard)
 - [Dépannage](#dépannage)
@@ -750,6 +750,22 @@ Puis `docker compose up -d` dans `nodered/`.
 - ESP : le partage de connexion doit être dans `wifi_secrets.h` ; son IP est en `172.20.10.x` (`"ip"` dans le JSON).
 - Mac : pour ouvrir la page de l'ESP, il faut que le Mac ait une adresse IPv4 sur ce réseau (`ipconfig getifaddr en0` ne doit pas être vide). Avec certains opérateurs, macOS n'utilise que l'IPv6 : Réglages Système → Wi-Fi → Détails… → TCP/IP → Configurer IPv4 **Manuellement** : adresse `172.20.10.13` (différente de celle de l'ESP), masque `255.255.255.240`, routeur `172.20.10.1`. Remettre « Via DHCP » après les tests.
 - MQTT n'a pas besoin que l'ESP et le Mac soient sur le même réseau : chacun se connecte au broker. Seule la page de l'ESP demande le même réseau.
+
+### Dashboard MongoDB Charts
+
+Lien public (sans compte) : <https://charts.mongodb.com/charts-project-0-zydqzlj/public/dashboards/277e542c-14d5-4246-b4ee-c3326fb40fb8>
+
+Les graphiques lisent la base `WaterBnB` remplie par le serveur d'Olesea :
+
+| Graphique | Collection | Réglage |
+|---|---|---|
+| Piscines les plus demandées | `requests` | barres : `pool`, nombre de `_id` (tri décroissant) |
+| Nombre total de demandes | `requests` | nombre de `_id` |
+| Acceptées / refusées | `requests` | anneau : `granted` (`YES` / `NO`) |
+| Dernières demandes | `requests` | tableau : `client`, `date`, `granted`, `pool`, `reason` |
+| Températures | `temperatures` | courbe : moyenne de `temperature` par `date`, une série par `pool` |
+
+Une demande est enregistrée à chaque clic sur « Louer », acceptée ou non. Les graphiques se mettent à jour avec le bouton d'actualisation du dashboard.
 
 ## Validateur JSON
 
