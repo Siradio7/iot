@@ -2,7 +2,8 @@
 // reporting HTTP) sur un topic, via un broker. Broker, port, topic et periode
 // sont choisis depuis la page d'administration (formulaire POST /targetmqtt).
 //
-// L'ESP s'abonne aussi a ce topic pour recevoir les statuts des autres objets.
+// L'ESP s'abonne aussi a ce topic pour recevoir les statuts des autres objets,
+// et a un topic supplementaire (commande du serveur WaterBnB, voir waterbnb_cmd.h).
 //
 // L'ESP est un CLIENT MQTT (bibliotheque PubSubClient, synchrone) : tout le
 // travail reseau se fait dans loop(), jamais dans un handler HTTP.
@@ -22,6 +23,11 @@ void mqtt_reporting_init();
 // L'ESP s'abonne au topic ou il publie (pour connaitre les autres piscines) :
 // chaque message recu est passe a handler, depuis mqtt_reporting_loop().
 void mqtt_reporting_on_message(MqttMessageHandler handler);
+
+// Topic supplementaire auquel s'abonner (QoS 1), en plus du topic de publication :
+// abonnement refait a chaque (re)connexion. A appeler dans setup(), avant le
+// premier mqtt_reporting_loop(). Retourne false si le topic est vide ou trop long.
+bool mqtt_reporting_subscribe_extra(const char* topic);
 
 // Nouvelle cible. Retourne false sans rien changer si un champ est invalide
 // (broker : nom ou IP sans espace ; port : 1 a 65535 ; topic : sans + ni # ;

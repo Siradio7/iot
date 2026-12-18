@@ -24,6 +24,7 @@ static char activeTopic[MQTT_TOPIC_MAX] = "";
 static int activePeriod = 0;
 
 static MqttMessageHandler messageHandler = nullptr;
+static char extraTopic[MQTT_TOPIC_MAX] = "";   // topic de commande ("" = aucun)
 
 static bool sendNow = false;              // premiere publication immediate apres un changement
 static unsigned long lastSend = 0;
@@ -73,6 +74,16 @@ static void on_mqtt_message(char* topic, byte* payload, unsigned int length) {
 
 void mqtt_reporting_on_message(MqttMessageHandler handler) {
     messageHandler = handler;
+}
+
+bool mqtt_reporting_subscribe_extra(const char* topic) {
+    if (topic == nullptr || topic[0] == '\0' || strlen(topic) >= sizeof(extraTopic)) {
+        return false;
+    }
+
+    strlcpy(extraTopic, topic, sizeof(extraTopic));
+
+    return true;
 }
 
 void mqtt_reporting_init() {
@@ -189,6 +200,17 @@ static void connect_if_needed() {
             Serial.printf("MQTT abonne a %s\n", activeTopic);
         } else {
             Serial.printf("MQTT : abonnement a %s impossible\n", activeTopic);
+        }
+
+        // Commande du serveur WaterBnB : QoS 1 pour ne pas la perdre. Le broker
+        // renvoie aussitot le dernier message "retained" : apres un redemarrage,
+        // l'ESP retrouve donc l'etat de location sans attendre le serveur.
+        if (extraTopic[0] != '\0') {
+            if (mqttclient.subscribe(extraTopic, 1)) {
+                Serial.printf("MQTT abonne a %s\n", extraTopic);
+            } else {
+                Serial.printf("MQTT : abonnement a %s impossible\n", extraTopic);
+            }
         }
     } else {
         // -4 timeout, -2 connexion TCP impossible, 2 clientId refuse, 5 non autorise

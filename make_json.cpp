@@ -7,7 +7,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 
-JsonDocument makeJSON_fromstatus(SensorData data, EtatRegulation etat, int fanSpeed, bool fireDetected, bool hotspot) {
+JsonDocument makeJSON_fromstatus(SensorData data, EtatRegulation etat, int fanSpeed, bool fireDetected, bool hotspot, bool occupied) {
     JsonDocument doc;
 
     JsonObject status = doc["status"].to<JsonObject>();
@@ -47,7 +47,7 @@ JsonDocument makeJSON_fromstatus(SensorData data, EtatRegulation etat, int fanSp
 
     // Section piscine (TP geolocalisation) : lue par la carte du prof ("json adapt")
     JsonObject piscine = doc["piscine"].to<JsonObject>();
-    piscine["occupied"] = sensor_service_occupied(data.luminosite);
+    piscine["occupied"] = occupied;   // louee (serveur WaterBnB) OU presence (lumiere), calcule dans iot.ino
     piscine["hotspot"] = hotspot;   // calcule "at the edge" par le module hotspot
 
     JsonObject reporthost = doc["reporthost"].to<JsonObject>();

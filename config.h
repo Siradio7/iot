@@ -55,8 +55,10 @@
 
 // Piscine (TP geolocalisation) : presence detectee par la lumiere.
 // Capteur inverse : occupied = true si la luminosite moyenne est SOUS ce seuil (plus de lumiere).
-// ~2200 a l'eclairage de la salle ; une lampe ou une torche sur le capteur donne bien moins.
-#define SEUIL_OCCUPATION_LUMIERE 1500
+// Mesures : ~2200 en salle de TP, ~1300 dans une piece bien eclairee, 0 avec la lampe
+// d'un telephone collee au capteur, 4095 capteur couvert. 500 : seule une lampe proche
+// compte comme presence, pas l'eclairage de la piece.
+#define SEUIL_OCCUPATION_LUMIERE 500
 
 // Hotspot (TP geolocalisation, TODO 2) : la piscine est un hotspot si sa temperature
 // est strictement superieure a celle de toutes les autres piscines dans le rayon.

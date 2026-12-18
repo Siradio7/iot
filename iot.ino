@@ -19,9 +19,65 @@
 #include "hotspot.h"
 #include "location.h"
 #include "manual_control.h"
+#include "waterbnb_cmd.h"
 
-// Statut d'une autre piscine recu sur le topic MQTT : memorise pour le calcul du hotspot
-static void on_piscine_message(const char* topic, const char* payload, unsigned int length) {
+#include <string.h>
+
+// --- Occupation de la piscine (WaterBnB) ---
+// Occupee = louee (derniere commande du serveur) OU presence detectee par la lumiere.
+// C'est la valeur publiee dans piscine.occupied et la couleur de la bande LED.
+static char cmdTopic[MQTT_TOPIC_MAX] = "";   // uca/iot/piscine/<INFO_IDENT>/cmd
+static bool louee = false;                   // pas de location connue au demarrage
+static bool presence = false;                // derniere detection par la lumiere
+static bool occupeeAffichee = false;         // etat montre par la bande et deja publie
+
+static bool piscine_occupee() {
+    return louee || presence;
+}
+
+// Bande LED : rouge si occupee, verte si libre. Appelee a chaque changement de louee
+// ou de presence, y compris depuis le callback MQTT : la couleur change des la
+// reception de la commande, meme si le capteur de temperature est absent.
+static void appliquer_occupation(bool force) {
+    bool occupee = piscine_occupee();
+
+    if (!force && occupee == occupeeAffichee) {
+        return;
+    }
+
+    occupeeAffichee = occupee;
+    led_strip_set_color(occupee ? STRIP_RED : STRIP_GREEN);
+    Serial.printf("Piscine %s (louee : %s, presence : %s)\n",
+                  occupee ? "OCCUPEE" : "libre", louee ? "oui" : "non", presence ? "oui" : "non");
+
+    // Publication anticipee : la carte et le serveur voient le changement tout de suite
+    mqtt_reporting_send_soon();
+}
+
+// Commande du serveur WaterBnB (topic cmd) : un message refuse ne change rien
+static void on_commande(const char* payload, unsigned int length) {
+    WaterbnbCmd cmd;
+    WaterbnbCmdResult result = waterbnb_cmd_parse(payload, length, INFO_IDENT, &cmd);
+
+    if (result != CMD_OK) {
+        Serial.printf("Commande WaterBnB ignoree : %s\n", waterbnb_cmd_result_text(result));
+        return;
+    }
+
+    Serial.printf("Commande WaterBnB : %s\n", cmd.occupied ? "louee" : "libre");
+    louee = cmd.occupied;
+    appliquer_occupation(false);
+}
+
+// Tri des messages MQTT selon leur topic : une commande ne va jamais au calcul du
+// hotspot, et un statut (topic uca/iot/piscine) n'est jamais lu comme une commande
+static void on_mqtt_message(const char* topic, const char* payload, unsigned int length) {
+    if (cmdTopic[0] != '\0' && strcmp(topic, cmdTopic) == 0) {
+        on_commande(payload, length);
+        return;
+    }
+
+    // Statut d'une autre piscine : memorise pour le calcul du hotspot
     hotspot_on_message(payload, length, millis());
 }
 
@@ -53,7 +109,18 @@ void setup() {
     reporting_init();
     mqtt_reporting_init();
     hotspot_init(INFO_IDENT);                       // nos propres publications seront ignorees
-    mqtt_reporting_on_message(on_piscine_message);
+    mqtt_reporting_on_message(on_mqtt_message);
+
+    // Commande du serveur WaterBnB : topic construit a partir de INFO_IDENT
+    if (waterbnb_cmd_topic(cmdTopic, sizeof(cmdTopic), INFO_IDENT)
+        && mqtt_reporting_subscribe_extra(cmdTopic)) {
+        Serial.printf("Topic de commande WaterBnB : %s\n", cmdTopic);
+    } else {
+        Serial.println("Topic de commande WaterBnB trop long : commandes desactivees");
+        cmdTopic[0] = '\0';
+    }
+
+    appliquer_occupation(true);                     // bande verte : piscine libre au demarrage
     location_init();                                // position de la piscine (config.h, puis PUT /gps)
 
     // Serveur HTTP : page d'administration et API (necessite LittleFS et le WiFi)
@@ -76,6 +143,11 @@ void loop() {
 
     dernierePrise = millis();
     SensorData data = sensor_service_read();
+
+    // Presence par la lumiere : AVANT le test du capteur de temperature, pour que la
+    // bande reste juste meme sans ce capteur
+    presence = sensor_service_occupied(data.luminosite);
+    appliquer_occupation(false);
 
     // Capteur absent ou debranche : on signale l'erreur sans piloter les actionneurs
     if (data.temperature == TEMPERATURE_ERROR) {
@@ -110,9 +182,7 @@ void loop() {
     double lat, lon;
     location_get(&lat, &lon);                       // position courante (config.h ou PUT /gps)
     bool hotspot = hotspot_compute(data.temperature, lat, lon, millis(), &voisines, &plusChaude);
-    bool occupee = sensor_service_occupied(data.luminosite);
     static bool hotspotPrecedent = false;
-    static bool occupeePrecedente = false;
 
     http_server_update_hotspot(hotspot, voisines, plusChaude, hotspot_known(millis()));
 
@@ -121,13 +191,12 @@ void loop() {
                       hotspot ? "OUI" : "non", voisines, hotspot_radius());
     }
 
-    // Changement de hotspot ou d'occupation : publication sans attendre la periode,
-    // pour que le marqueur de la carte change aussitot (et reste rouge tant que
-    // la piscine est la plus chaude)
-    if (hotspot != hotspotPrecedent || occupee != occupeePrecedente) {
+    // Changement de hotspot : publication sans attendre la periode, pour que le
+    // marqueur de la carte change aussitot (et reste rouge tant que la piscine est
+    // la plus chaude). Un changement d'occupation est publie par appliquer_occupation().
+    if (hotspot != hotspotPrecedent) {
         mqtt_reporting_send_soon();
         hotspotPrecedent = hotspot;
-        occupeePrecedente = occupee;
     }
 
     // Actionneurs
@@ -136,27 +205,13 @@ void loop() {
     // LED 2 : incendie OU hotspot (la LED interne est partagee, cf README)
     led_alerte_feu(incendie || hotspot);
     fan_set_speed(vitesse);
-
-    // Bande LED : couleur selon la temperature, avec l'hysteresis de la regulation
-    // (rouge > seuil haut, orange entre les seuils, vert < seuil bas)
-    switch (etat) {
-        case CLIMATISATION:
-            led_strip_set_color(STRIP_RED);
-            break;
-        case CHAUFFAGE:
-            led_strip_set_color(STRIP_GREEN);
-            break;
-        case REPOS:
-        default:
-            led_strip_set_color(STRIP_ORANGE);
-            break;
-    }
+    // Bande LED : elle montre l'occupation (appliquer_occupation), plus la temperature
 
     // Derniere mesure pour les handlers HTTP (qui ne lisent jamais les capteurs)
     http_server_update(data, etat, vitesse, incendie);
 
     // Journalisation (une ligne JSON par mesure)
-    JsonDocument status = makeJSON_fromstatus(data, etat, vitesse, incendie, hotspot);
+    JsonDocument status = makeJSON_fromstatus(data, etat, vitesse, incendie, hotspot, piscine_occupee());
     serializeJson(status, Serial);
     Serial.println();
 
