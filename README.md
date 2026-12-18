@@ -10,6 +10,8 @@ Projet de régulation de température autour d'un ESP32, développé avec Arduin
 
 L'ESP32 mesure la température et la luminosité, pilote un chauffage, une climatisation, un ventilateur, une bande de LEDs et une alerte incendie, et envoie son état au format JSON du cours. Un tableau de bord Node-RED affiche cet état et permet de modifier les seuils de régulation à distance.
 
+**WaterBnB** (projet final) : un service de location de piscines connectées. Depuis la carte Node-RED, un client s'identifie et clique sur « Louer » ou « Partir » ; le serveur WaterBnB (dépôt d'Olesea, Flask + MongoDB Atlas) accepte ou refuse, puis publie l'état de la piscine sur MQTT ; la bande LED de l'ESP passe au **rouge** (occupée) ou au **vert** (libre). Voir [WaterBnB](#waterbnb-location-des-piscines).
+
 ```text
 ESP32 ──USB série──▶ esp32-bridge (Mac) ──TCP 5001──▶ Node-RED (Docker) ──▶ tableau de bord
       ◀─────────────────────────────────────────────────── seuils (curseurs)
@@ -18,6 +20,9 @@ ESP32 ──WiFi, HTTP POST /esp (reporting)────────────
 ESP32 ──WiFi, MQTT uca/iot/piscine──▶ broker ──▶ Node-RED (carte des piscines), autres ESP (hotspot),
                                              └─▶ serveur anti-triche (mqtt_python/surveillance.py)
 navigateur / curl ──HTTP──▶ ESP32 (page d'administration, API /value, /set, /gps)
+
+WaterBnB : carte Node-RED ──lien « Louer » / « Partir » (GET /open, /close)──▶ serveur WaterBnB
+           serveur WaterBnB ──MQTT uca/iot/piscine/<ident>/cmd (retained)──▶ broker ──▶ ESP32 (bande LED), Node-RED (liens)
 ```
 
 Sommaire :
@@ -27,6 +32,7 @@ Sommaire :
 - [Structure du projet](#structure-du-projet) et [rôle des fichiers](#rôle-des-fichiers)
 - [Firmware Arduino](#firmware-arduino) : [régulation](#régulation), [détection d'incendie](#détection-dincendie), [serveur HTTP](#serveur-http-de-lesp-tp-http), [reporting MQTT](#reporting-mqtt-tp-mqtt), [JSON envoyé](#json-envoyé-par-lesp)
 - Piscines (TP géolocalisation) : [carte](#carte-des-piscines-tp-géolocalisation), [position (API)](#position-de-la-piscine-api), [hotspot](#hotspot-edge-computing), [surveillance anti-triche](#surveillance-anti-triche-du-hotspot)
+- [WaterBnB (location des piscines)](#waterbnb-location-des-piscines) : [côté ESP](#côté-esp--commande-du-serveur), [côté Node-RED](#côté-node-red--client-et-liens), [tests](#9-waterbnb--location-dune-piscine)
 - [Validateur JSON](#validateur-json)
 - [Bridge et Node-RED](#bridge-et-node-red) : [tableau de bord](#tableau-de-bord), [retour vers l'ESP](#retour-vers-lesp-seuils-depuis-le-dashboard)
 - [Dépannage](#dépannage)
@@ -39,7 +45,7 @@ Prérequis : Arduino IDE 2 avec le support ESP32 et les bibliothèques (voir [Pr
 2. **Envoyer la page d'administration** dans la mémoire flash de l'ESP : ⌘⇧P → **Upload LittleFS to Pico/ESP8266/ESP32** (voir [Fichiers en mémoire flash](#fichiers-en-mémoire-flash-littlefs)). Sans cette étape, pas de page, donc pas de formulaire de reporting HTTP ni MQTT. À refaire après chaque modification de `data/`.
 3. **Téléverser le firmware** : ouvrir `iot.ino` dans Arduino IDE, choisir la carte et le port, cliquer sur **Téléverser**.
 4. **Fermer le moniteur série** d'Arduino IDE : un seul programme peut utiliser le port USB à la fois.
-5. **Lancer Node-RED**, depuis la racine du dépôt. Pour la carte des piscines, créer d'abord `nodered/.env` avec l'adresse du broker MQTT (`MQTT_BROKER=test.mosquitto.org` avec Internet, en salle celle de l'enseignant) :
+5. **Lancer Node-RED**, depuis la racine du dépôt. Pour la carte des piscines et WaterBnB, créer d'abord `nodered/.env` avec l'adresse du broker MQTT (`MQTT_BROKER=test.mosquitto.org` avec Internet, en salle celle de l'enseignant) et celle du serveur WaterBnB (`WATERBNB_URL=...`, voir [WaterBnB](#côté-node-red--client-et-liens)) :
 
     ```bash
     cd nodered
@@ -62,6 +68,8 @@ Le terminal du bridge doit afficher `ESP32 connecté`, puis `Node-RED connecté`
 
 **Carte des piscines (MQTT)** : ouvrir la page de l'ESP (`http://<IP_ESP>/`, IP affichée au démarrage dans le moniteur série), saisir le broker dans le formulaire « Reporting MQTT » (aucun broker par défaut), puis ouvrir l'onglet « Tab of Swimming Pools » du tableau de bord (menu ☰). Le détail est dans le [guide de test, partie 8](#8-piscines--carte-position-hotspot-anti-triche-tp-géolocalisation).
 
+**WaterBnB** : dans l'onglet des piscines, saisir son identifiant client dans le formulaire au-dessus de la carte, cliquer sur **SUBMIT**, puis sur le lien « Louer » du marqueur. Voir le [guide de test, partie 9](#9-waterbnb--location-dune-piscine).
+
 ## Guide de test (critères d'évaluation)
 
 Ce guide reprend la grille d'évaluation, critère par critère. Il suppose que le [démarrage rapide](#démarrage-rapide-macos) est fait : firmware téléversé, Node-RED et bridge lancés, tableau de bord ouvert.
@@ -70,7 +78,7 @@ Ce guide reprend la grille d'évaluation, critère par critère. Il suppose que 
 
 | Observation | Où |
 | --- | --- |
-| LEDs de la carte | LED rouge (GPIO 21, radiateur), LED verte (GPIO 19, clim), LED intégrée bleue (GPIO 2, incendie ou hotspot), bande de 5 LEDs (GPIO 13), ventilateur (GPIO 27) |
+| LEDs de la carte | LED rouge (GPIO 21, radiateur), LED verte (GPIO 19, clim), LED intégrée bleue (GPIO 2, incendie ou hotspot), bande de 5 LEDs (GPIO 13, occupation de la piscine WaterBnB), ventilateur (GPIO 27) |
 | JSON brut envoyé chaque seconde | terminal du bridge : lignes `ESP32 → {...}` |
 | Tableau de bord | <http://localhost:1880/ui> |
 
@@ -105,13 +113,17 @@ En climatisation, la vitesse augmente avec l'écart entre T et le seuil haut. Pa
 
 Le ventilateur est à 0 hors climatisation et en cas d'incendie.
 
-### 3. Bande de LEDs : trois couleurs selon la température
+### 3. Bande de LEDs : occupation de la piscine (WaterBnB)
 
-| État (étapes du test 1) | Couleur de la bande |
+Depuis le projet WaterBnB, la bande ne montre **plus la température** : elle montre si la piscine est disponible à la location, comme le demande le sujet (« verte : disponible, rouge : occupée »). La régulation, le ventilateur et les LEDs 1 et 2 ne changent pas.
+
+| Situation | Couleur de la bande |
 | --- | --- |
-| Climatisation (T au-dessus du seuil haut) | **rouge** |
-| Repos (T entre les seuils) | **orange** |
-| Chauffage (T sous le seuil bas) | **vert** |
+| Piscine libre (pas louée, pas de lampe sur le capteur) | **vert** |
+| Piscine louée (dernière commande du serveur : `occupied` à `true`) | **rouge** |
+| Lampe de téléphone collée au capteur de lumière (présence) | **rouge** |
+
+Les tests détaillés sont dans la [partie 9](#9-waterbnb--location-dune-piscine).
 
 ### 4. Incendie : LED 2 et arrêt du ventilateur
 
@@ -174,9 +186,56 @@ Préparation :
 | Même commande avec `'{"lat": "abc"}'` | `400`, la position ne change pas |
 | `curl "http://<IP_ESP>/value?hotspot"` | `hotspot`, `voisines` (piscines dans le rayon), `plus_chaude`, `connues` |
 | Doigt sur le capteur de température jusqu'à dépasser `plus_chaude` | moniteur `Hotspot : OUI`, **LED 2 allumée**, marqueur **rouge** sans attendre la période ; il le reste tant que la piscine est la plus chaude, puis redevient bleu |
-| Lampe de téléphone sur le capteur de lumière | `piscine.occupied` à `true` : pile **pleine** sur la carte |
+| Lampe de téléphone collée au capteur de lumière | `piscine.occupied` à `true` : pile **pleine** sur la carte, bande LED **rouge** |
 | `curl "http://<IP_ESP>/set?radius=25"` puis `/value?hotspot` | `radius` 25, plus de `voisines` ; `/set?radius=0` est refusé (`400`) |
 | `mqtt_python/.venv/bin/python mqtt_python/surveillance.py --broker <broker>` | tableau des piscines toutes les 30 s ; une piscine qui se déclare hotspot à tort est signalée `TRICHE` (voir [Surveillance anti-triche](#surveillance-anti-triche-du-hotspot)) |
+
+### 9. WaterBnB : location d'une piscine
+
+Préparation (en plus de la partie 8) :
+
+- l'ESP et le Mac sur un réseau qui laisse passer le port 1883 vers Internet, par exemple **le partage de connexion d'un iPhone** (voir [Tester avec un partage de connexion](#tester-avec-un-partage-de-connexion-iphone)) ;
+- broker `test.mosquitto.org`, port `1883`, topic `uca/iot/piscine`, période **10** (jamais `0` : l'ESP ne se connecterait pas et ne recevrait aucune commande) dans le formulaire « Reporting MQTT » de l'ESP ;
+- `WATERBNB_URL` réglé dans `nodered/.env`, puis `docker compose up -d` dans `nodered/` ;
+- un identifiant client **connu du serveur** (nom exact ou numéro étudiant).
+
+**ESP seul** (sans le serveur, en simulant ses messages) :
+
+| Test | Attendu |
+| --- | --- |
+| Moniteur série au démarrage | `Topic de commande WaterBnB : uca/iot/piscine/P_22410894/cmd`, `Piscine libre (...)`, bande **verte** |
+| Après la saisie du broker | `MQTT abonne a uca/iot/piscine` puis `MQTT abonne a uca/iot/piscine/P_22410894/cmd` |
+| `mosquitto_pub -h test.mosquitto.org -t uca/iot/piscine/P_22410894/cmd -r -q 1 -m '{"ident":"P_22410894","occupied":true,"color":"red"}'` | `Commande WaterBnB : louee`, `Piscine OCCUPEE (louee : oui, ...)`, bande **rouge** aussitôt ; `piscine.occupied` à `true` dans le statut publié environ 2 s après |
+| Même commande avec `"occupied":false,"color":"green"` | `Commande WaterBnB : libre`, bande **verte** |
+| Messages invalides, **sans `-r`** : `'{"ident":"P_22410894","occupied":"yes"}'`, `'pas du json'`, `'{"ident":"P_99999999","occupied":true}'`, `-n` (vide) | `Commande WaterBnB ignoree : ...` (raison), couleur inchangée, pas de redémarrage (`uptime` continue) |
+| Commande « louée » avec `-r`, bouton **EN**, puis broker ressaisi | bande verte au démarrage, puis **rouge** toute seule : le broker renvoie le dernier message gardé |
+| Capteur de température débranché, puis commandes louée / libre | `{"erreur":"capteur de temperature non detecte"}`, mais la bande suit quand même les commandes |
+| Lampe collée au capteur de lumière, piscine libre | `Piscine OCCUPEE (louee : non, presence : oui)`, bande **rouge** ; lampe retirée : **verte** |
+| Fin des tests : `mosquitto_pub -h test.mosquitto.org -t uca/iot/piscine/P_22410894/cmd -r -n` | le broker ne garde plus de commande (`mosquitto_sub ... -W 5` n'affiche rien) |
+
+**Avec Node-RED et le serveur WaterBnB** (onglet « Tab of Swimming Pools » de <http://localhost:1880/ui>) :
+
+| Test | Attendu |
+| --- | --- |
+| Clic sur le marqueur `P_22410894`, sans client | ligne `WaterBnB : identifiez-vous ...`, **pas de lien** |
+| Identifiant saisi dans « Client ID », bouton **SUBMIT** (la touche Entrée n'envoie pas le formulaire), puis marqueur rouvert | `WaterBnB : client : <identifiant>` et lien **« Louer P_22410894 (client ...) »** vers `<WATERBNB_URL>/open?idu=...&idswp=P_22410894` |
+| Clic sur « Louer » (piscine libre, ESP qui publie, pas de lampe) | nouvel onglet `{"granted":"YES",...}` ; bande **rouge** ; marqueur rouvert : lien **« Partir de P_22410894 »** vers `/close` |
+| Clic sur « Partir » | `{"closed":"YES",...,"invoice":{...}}` (facture) ; bande **verte** ; le lien redevient « Louer » |
+
+> Terminer toujours par « Partir » : sinon la piscine reste louée. Chaque essai est enregistré dans la base du serveur.
+
+**Tests sur le Mac, sans ESP** :
+
+```bash
+# Lecture de la commande par l'ESP (module waterbnb_cmd, compilé pour le Mac)
+c++ -std=c++17 -I. -I"$HOME/Documents/Arduino/libraries/ArduinoJson/src" \
+    tests/test_waterbnb_cmd.cpp waterbnb_cmd.cpp -o /tmp/test_waterbnb_cmd && /tmp/test_waterbnb_cmd
+
+# Fausses routes de Node-RED (aucune publication MQTT)
+curl "http://localhost:1880/open?idu=test&idswp=P_22410894"    # {"granted":"YES",...}
+curl "http://localhost:1880/close?idu=test&idswp=P_22410894"   # {"closed":"YES",...}
+curl "http://localhost:1880/open?idswp=P_22410894"             # {"granted":"NO",...} : idu manquant
+```
 
 ## Structure du projet
 
@@ -204,10 +263,13 @@ iot/
 ├── hotspot.h/.cpp           hotspot « at the edge » : piscines voisines (Haversine)
 ├── location.h/.cpp          position de la piscine : config.h au démarrage, puis PUT /gps
 ├── manual_control.h/.cpp    forçage manuel chauffage / climatisation (/set)
+├── waterbnb_cmd.h/.cpp      WaterBnB : lecture du message de commande du serveur (topic .../cmd)
 ├── wifi_secrets.example.h   modèle du fichier local wifi_secrets.h (mot de passe WiFi, ignoré par Git)
 ├── data/                    fichiers envoyés dans la mémoire flash de l'ESP (LittleFS)
 │   ├── index.html           page d'administration (placeholders %...%)
 │   └── esp.css
+├── tests/                   tests du firmware sur le Mac (non compilés par Arduino IDE)
+│   └── test_waterbnb_cmd.cpp
 ├── mqtt_full/               exemple MQTT du TP (sketch autonome, compilé à part)
 ├── mqtt_python/             client MQTT et serveur de surveillance anti-triche (Python, paho-mqtt)
 ├── validator/               validateur JSON (Node.js, Ajv)
@@ -219,7 +281,7 @@ iot/
 ├── esp32-bridge/            bridge série ⇄ TCP (Node.js)
 │   └── bridge.js
 ├── nodered/                 Node-RED dans Docker
-│   ├── .env                 local, ignoré par Git : MQTT_BROKER (adresse du broker du flow)
+│   ├── .env                 local, ignoré par Git : MQTT_BROKER (broker du flow), WATERBNB_URL (serveur WaterBnB)
 │   ├── docker-compose.yml
 │   ├── Dockerfile
 │   └── data/flows.json      flow et tableau de bord (seul fichier de data/ versionné)
@@ -248,25 +310,26 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 
 | Fichier | Rôle |
 | --- | --- |
-| `iot.ino` | Point d'entrée : `setup()` initialise les modules ; `loop()` lit les commandes, puis toutes les `PERIODE_MESURE` ms mesure, décide, pilote les actionneurs et envoie le JSON. |
-| `config.h` | Tous les réglages : seuils de température au démarrage et bornes, hystérésis, PWM, détection d'incendie, période de mesure, constantes du JSON, position de départ de la piscine, reporting HTTP et MQTT au démarrage (broker, topic, période), hotspot (rayon, expiration) et seuil d'occupation. |
+| `iot.ino` | Point d'entrée : `setup()` initialise les modules ; `loop()` lit les commandes, puis toutes les `PERIODE_MESURE` ms mesure, décide, pilote les actionneurs et envoie le JSON. Trie aussi les messages MQTT reçus (commande WaterBnB ou statut d'une autre piscine) et tient l'état « louée » : la piscine est occupée si elle est louée **ou** si une présence est détectée, ce qui décide de la couleur de la bande. |
+| `config.h` | Tous les réglages : seuils de température au démarrage et bornes, hystérésis, PWM, détection d'incendie, période de mesure, constantes du JSON, position de départ de la piscine, reporting HTTP et MQTT au démarrage (broker, topic, période), hotspot (rayon, expiration) et seuil de présence par la lumière (`SEUIL_OCCUPATION_LUMIERE`). |
 | `pins.h` | Brochage ; les GPIO ne sont définis qu'ici. |
 | `temperature_sensor` | Lecture du DS18B20. |
 | `light_sensor` | Lecture de la photorésistance et moyenne glissante. |
 | `led` | LEDs témoins climatisation, radiateur et alerte incendie. |
 | `fan` | Ventilateur en PWM. |
-| `led_strip` | Bande NeoPixel en vert, orange ou rouge. |
+| `led_strip` | Bande NeoPixel en vert (piscine libre) ou rouge (piscine occupée). |
 | `sensor_service` | Logique : mesures, décision de régulation avec hystérésis, vitesse du ventilateur, seuils modifiables, détection d'incendie. États : `CHAUFFAGE`, `REPOS`, `CLIMATISATION`. |
 | `sensor_data.h` | Structure `SensorData` (température, luminosité moyennée). |
-| `make_json` | Construction du statut JSON du cours avec ArduinoJson. |
+| `make_json` | Construction du statut JSON du cours avec ArduinoJson ; `piscine.occupied` est calculé dans `iot.ino` (louée OU présence). |
 | `command` | Lecture non bloquante des commandes JSON reçues sur le port série et application des seuils. |
 | `littlefs_utils` | Montage de LittleFS et liste des fichiers présents (fonction `listDir` de l'exemple Espressif). |
 | `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`, `PUT /gps`, `GET /location/value`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
 | `reporting` | Cible du reporting (ip, port, période) et envoi du `POST /esp?mac=...` depuis `loop()`. |
-| `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. |
+| `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. S'abonne, à chaque (re)connexion, au topic de publication et à un topic supplémentaire (la commande WaterBnB). |
 | `location` | Latitude et longitude de la piscine : valeurs de `config.h` au démarrage, modifiables par `PUT /gps`, lues par le JSON, le hotspot et `GET /location/value?gps`. |
 | `hotspot` | Mémorise la dernière température et la position des autres piscines reçues sur le topic MQTT et décide si la nôtre est un hotspot (distance de Haversine, rayon réglable). Indépendant d'Arduino : testable sur ordinateur. |
 | `manual_control` | Forçage `on` / `off` / `auto` du chauffage et de la climatisation. |
+| `waterbnb_cmd` | Seul endroit qui lit le message de commande du serveur WaterBnB (`ident`, `occupied`) et construit le topic `uca/iot/piscine/<INFO_IDENT>/cmd`. Indépendant d'Arduino : testé sur le Mac (`tests/`). |
 | `wifi_utils` | Connexion WiFi au meilleur point d'accès connu (`wificonnect_multi` du cours) et affichage de son état. |
 
 ## Fonctionnement général
@@ -283,9 +346,11 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
   seuil bas / haut ──▶  décision de régulation ──▶ CHAUFFAGE / REPOS / CLIMATISATION
                                │                     │          │           │
                                │                LED rouge   (éteint)   LED verte + ventilateur
-                               │                bande verte bande orange bande rouge
                                ▼
                      détection d'incendie ──▶ LED 2 + arrêt du ventilateur
+
+   commande WaterBnB (MQTT .../cmd) ──▶ louée ─┐
+   luminosité < SEUIL_OCCUPATION_LUMIERE ──────┴─ OU ──▶ occupée ──▶ bande rouge (sinon verte), piscine.occupied
 ```
 
 ## Firmware Arduino
@@ -306,23 +371,23 @@ Ouvrir `iot.ino` dans Arduino IDE. Cliquer sur **Vérifier**, puis **Téléverse
 
 Le firmware ouvre le port série à **9600 bauds** et émet une ligne JSON par mesure, environ toutes les secondes. Pour la voir sans Node-RED, ouvrir le moniteur série à 9600 bauds (bridge arrêté).
 
-Si le DS18B20 n'est pas détecté, le firmware écrit `{"erreur":"capteur de temperature non detecte"}` au lieu du statut et ne pilote pas les actionneurs. Le tableau de bord ignore ces lignes.
+Si le DS18B20 n'est pas détecté, le firmware écrit `{"erreur":"capteur de temperature non detecte"}` au lieu du statut et ne pilote pas les actionneurs (ni publication du statut). La bande LED suit quand même les commandes WaterBnB. Le tableau de bord ignore ces lignes.
 
 ### Régulation
 
 Avec les seuils par défaut (25 °C et 26 °C, hystérésis 0,3 °C) :
 
 ```text
-T < 24,7          → CHAUFFAGE      (LED rouge, bande verte)
+T < 24,7          → CHAUFFAGE      (LED rouge)
 24,7 ≤ T ≤ 25,3   → état précédent conservé
-25,3 < T < 25,7   → REPOS          (LEDs éteintes, bande orange)
+25,3 < T < 25,7   → REPOS          (LEDs éteintes)
 25,7 ≤ T ≤ 26,3   → état précédent conservé
-T > 26,3          → CLIMATISATION  (LED verte, ventilateur, bande rouge)
+T > 26,3          → CLIMATISATION  (LED verte, ventilateur)
 ```
 
 - Conserver l'état précédent près des seuils évite que le chauffage ou la climatisation s'allument et s'éteignent à chaque petite variation de la mesure.
 - **Ventilateur** (climatisation uniquement) : `PWM = VITESSE_MIN + (T − seuil haut) / ECART_VITESSE_MAX × (VITESSE_MAX − VITESSE_MIN)`, borné entre 80 et 255 ; il atteint 255 à 5 °C au-dessus du seuil haut. Tant que la climatisation est maintenue par l'hystérésis sous le seuil haut, il tourne à `VITESSE_MIN`. Il est arrêté en cas d'incendie.
-- **Bande de LEDs** : rouge en climatisation, orange au repos, verte en chauffage ; elle suit les mêmes basculements avec hystérésis.
+- **Bande de LEDs** : elle ne dépend plus de la régulation ; elle montre l'occupation de la piscine (voir [WaterBnB](#côté-esp--commande-du-serveur)).
 - `SEUIL_BAS` et `SEUIL_HAUT` (`config.h`) sont les seuils **au démarrage** : le tableau de bord peut les modifier ensuite (voir [Retour vers l'ESP](#retour-vers-lesp-seuils-depuis-le-dashboard)).
 - La régulation utilise la température instantanée.
 
@@ -376,7 +441,7 @@ Au démarrage, `wificonnect_multi` (code du cours `tpwifi.pdf`) essaie les point
 
 - Les points d'accès du cours (`GMAP`, `IOT`, `Bbox-…`) sont dans `wifi_utils.cpp` et ne doivent pas être supprimés (utilisés pour l'évaluation).
 - Point d'accès personnel : copier `wifi_secrets.example.h` en `wifi_secrets.h` et y mettre son SSID et son mot de passe. Ce fichier est ignoré par Git.
-- L'ESP32 ne voit que le WiFi **2,4 GHz** (partage de connexion iPhone : activer « Maximiser la compatibilité ») ; le SSID ne doit pas contenir d'espace ; le WiFi de l'université n'est pas utilisable.
+- L'ESP32 ne voit que le WiFi **2,4 GHz** (partage de connexion iPhone : activer « Maximiser la compatibilité ») ; le WiFi de l'université n'est pas utilisable. Un SSID avec des espaces fonctionne (testé avec « iPhone de ... »).
 - Sans point d'accès, la régulation fonctionne quand même (`WIFI_RESTART_IF_FAILED` à `false` dans `config.h` ; le code du cours redémarre l'ESP à la place). La connexion prend jusqu'à 10 s au démarrage.
 - Corrections apportées au code du cours pour le paquet ESP32 3.x : `WiFi.SSID().c_str()` dans les `printf`, et un cas `default` dans `translateEncryptionType` (sinon erreur de compilation).
 
@@ -394,7 +459,7 @@ Quand le WiFi est connecté, l'ESP démarre un serveur HTTP sur le port 80 (son 
 | `PUT /gps` | Nouvelle position de la piscine, corps JSON `{"lat":..,"lon":..}` (voir [Position de la piscine](#position-de-la-piscine-api)). |
 | `GET /location/value?gps` | Position courante : `{"lat":..,"lon":..}`. |
 
-Le forçage est repris par la régulation à chaque mesure : `cool=on` allume la climatisation (LED verte, ventilateur, bande rouge) quelle que soit la température, `cool=off` l'éteint même si elle devrait fonctionner, `auto` rend la main à la régulation. La climatisation l'emporte sur le chauffage s'ils sont forcés tous les deux. L'incendie arrête toujours le ventilateur.
+Le forçage est repris par la régulation à chaque mesure : `cool=on` allume la climatisation (LED verte, ventilateur) quelle que soit la température, `cool=off` l'éteint même si elle devrait fonctionner, `auto` rend la main à la régulation. La climatisation l'emporte sur le chauffage s'ils sont forcés tous les deux. L'incendie arrête toujours le ventilateur.
 
 **Reporting périodique.** Une fois la cible enregistrée avec une période `sp` > 0, `loop()` envoie le JSON du statut (même format que sur le port série) par `POST http://<ip>:<port>/esp?mac=<adresse MAC>` avec `Content-Type: application/json`, au rythme des mesures (précision d'une seconde). La requête bloque `loop()` au plus `REPORT_TIMEOUT` ms (1,5 s) si le serveur ne répond pas. Au démarrage, `sp` vaut 0 : aucun reporting. La section `reporthost` du JSON reflète la cible courante.
 
@@ -435,14 +500,14 @@ docker run -d --name broker -p 1883:1883 eclipse-mosquitto mosquitto -c /mosquit
 
 Configuration (équivalent macOS de `/etc/mosquitto/` du TP) : `/opt/homebrew/etc/mosquitto/mosquitto.conf` (persistance, logs, `include_dir`) et `/opt/homebrew/etc/mosquitto/conf.d/gm.conf` (`listener 1883` sur toutes les interfaces, `allow_anonymous true`). Après une modification : `brew services restart mosquitto`.
 
-**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : aucun broker (reporting MQTT inactif), 1883, `uca/iot/piscine`, 10 s ; ce qui est saisi dans le formulaire n'est pas sauvegardé (retour à `config.h` au redémarrage). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs).
+**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : aucun broker (reporting MQTT inactif), 1883, `uca/iot/piscine`, 10 s ; ce qui est saisi dans le formulaire n'est pas sauvegardé (retour à `config.h` au redémarrage). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs). À chaque (re)connexion, l'ESP s'abonne aussi au topic de commande WaterBnB `uca/iot/piscine/P_22410894/cmd` (voir [WaterBnB](#côté-esp--commande-du-serveur)). L'ESP ne se connecte que si `sp` est supérieur à 0 : avec `sp = 0`, il ne reçoit donc pas non plus les commandes.
 
 Points d'attention :
 
 - **Taille du message** : le statut fait environ 450 octets, plus que les 256 octets par défaut de PubSubClient ; le tampon est porté à 1024 octets (`MQTT_BUFFER_SIZE`), sinon la publication échoue sans bruit.
 - **clientId unique** (`ESP32-<adresse MAC>`) : deux clients avec le même identifiant se déconnectent mutuellement.
 - **`setServer()` garde le pointeur** vers le nom du broker sans le copier : il est stocké dans un tableau statique.
-- PubSubClient publie uniquement en QoS 0.
+- PubSubClient publie uniquement en QoS 0 ; l'abonnement au topic de commande est en QoS 1.
 
 **Côté Node-RED** (groupe « Réception MQTT ») : `mqtt in` (topic `uca/iot/master/#`) → `json` → debug (« JSON reçu en MQTT ») et `Extraction statut`.
 
@@ -500,7 +565,7 @@ Chaque mesure produit une ligne JSON au format imposé par le cours, construite 
 | `status.fanspeed` | PWM du ventilateur (0 à 255) |
 | `regul.lt` / `regul.ht` | seuils bas / haut **actuellement appliqués** |
 | `location`, `info` | valeurs de `config.h` ; `location.gps` modifiable par `PUT /gps` ; `info.ident` = `P_22410894` (`P_` + numéro étudiant, comme le demande le sujet), nom du marqueur de la piscine sur la carte |
-| `piscine.occupied` | présence autour de la piscine : luminosité moyennée sous `SEUIL_OCCUPATION_LUMIERE` (1500, capteur inversé) |
+| `piscine.occupied` | piscine **louée** (dernière commande du serveur WaterBnB) **ou présence** détectée : luminosité moyennée sous `SEUIL_OCCUPATION_LUMIERE` (500, capteur inversé : environ 1300 dans une pièce éclairée, 2200 en salle de TP, 0 avec une lampe collée au capteur) |
 | `piscine.hotspot` | `true` si la piscine est plus chaude que toutes les autres dans le rayon (voir [Hotspot](#hotspot-edge-computing)) |
 | `reporthost` | cible courante du reporting HTTP (`0.0.0.0`, port 1880, `sp` = 0 au démarrage) |
 | `net` | si le WiFi est connecté : `ssid`, `ip`, `mac` réels ; sinon `NOP`. `uptime` : secondes depuis le démarrage |
@@ -514,6 +579,8 @@ La carte du prof (flow `mapflow.json`, palette `node-red-contrib-web-worldmap`) 
 - `info.ident` → nom du marqueur, **unique sur la carte** (`P_22410894` : `P_` + numéro étudiant, comme le demande le sujet) ; `info.user` (`GR_F`) s'affiche quand on clique sur le marqueur ;
 - `location.gps.lat` / `lon` → position ;
 - `piscine.hotspot` → marqueur rouge (`true`) ou bleu ; `piscine.occupied` → pile pleine ou vide.
+
+Pour WaterBnB, notre `json adapt` ajoute au marqueur le lien « Louer » ou « Partir » (voir [côté Node-RED](#côté-node-red--client-et-liens)).
 
 Sans la section `piscine`, `json adapt` s'arrête sur une erreur et **aucun marqueur n'apparaît**.
 
@@ -601,6 +668,89 @@ cd mqtt_python && .venv/bin/python -m unittest test_surveillance -v
 
 Limite : le rayon de 10 km est la règle officielle. Une piscine qui a changé son rayon par `/set?radius=` sera signalée si son hotspot diffère de celui calculé avec 10 km.
 
+## WaterBnB (location des piscines)
+
+Le sujet (`IoTapp.pdf`, partie 4) : un client choisit une piscine sur la carte Node-RED et demande à y entrer ; le service WaterBnB, dans le cloud, accepte ou refuse, et facture au départ. La bande LED de l'ESP montre l'état : **verte** = disponible, **rouge** = occupée.
+
+Répartition : le serveur Flask, MongoDB Atlas et l'hébergement sont dans le dépôt d'Olesea (`WaterBnB_22410894`) ; l'ESP et Node-RED sont dans ce dépôt.
+
+```text
+client ──clic « Louer »──▶ GET <WATERBNB_URL>/open?idu=<client>&idswp=<piscine>
+                               │  {"idu","idswp","granted":"YES"|"NO","reason"}
+                               ▼
+                  serveur WaterBnB ──publie (retained)──▶ uca/iot/piscine/<piscine>/cmd
+                                                            │ {"ident":"P_22410894","occupied":true,"color":"red"}
+                                          ┌─────────────────┴──────────────┐
+                                          ▼                                ▼
+                               ESP32 : bande rouge,                Node-RED : lien « Partir »
+                               piscine.occupied = true             (GET <WATERBNB_URL>/close)
+```
+
+**Contrat avec le serveur** (à ne pas changer sans l'accord d'Olesea) :
+
+| Élément | Valeur |
+| --- | --- |
+| Broker | le même pour l'ESP, Node-RED et le serveur : `test.mosquitto.org`, port 1883 (paramétrable) |
+| Statut de l'ESP | `uca/iot/piscine`, sans champ en plus (`validator/schema.json`) |
+| État d'une piscine (publié par le serveur, *retained*) | `uca/iot/piscine/<ident>/cmd` : `{"ident":"P_22410894","occupied":true,"color":"red"}` ou `occupied:false`, `"color":"green"` |
+| Entrer | `GET <serveur>/open?idu=<client>&idswp=<piscine>` → `{"idu","idswp","granted":"YES"/"NO","reason"}` |
+| Partir | `GET <serveur>/close?idu=<client>&idswp=<piscine>` → `{"idu","idswp","closed":"YES"/"NO","reason","invoice":{...}}` |
+
+Conditions d'accès vérifiées par le serveur : client connu (nom exact ou numéro étudiant), ESP qui a publié depuis moins de 5 minutes, `piscine.occupied` à `false`.
+
+### Côté ESP : commande du serveur
+
+- **Abonnement** : `uca/iot/piscine/<INFO_IDENT>/cmd`, construit à partir de `INFO_IDENT` (`waterbnb_cmd_topic`), refait à chaque (re)connexion au broker (`mqtt_reporting_subscribe_extra`, QoS 1). Comme le message est *retained*, le broker le renvoie dès l'abonnement : après un redémarrage, l'ESP retrouve l'état sans attendre le serveur.
+- **Tri des messages** (`on_mqtt_message` dans `iot.ino`) : un message du topic de commande va à la lecture de la commande ; tout autre message (statut d'une piscine) va au calcul du hotspot. Une commande n'est jamais prise pour un statut, et inversement.
+- **Lecture** (`waterbnb_cmd.cpp`, le **seul** fichier à modifier si le prof impose un autre « standard » JSON) : ArduinoJson avec la longueur du payload (il n'est pas terminé par `'\0'`). Sont ignorés sans planter : message vide, JSON invalide ou qui n'est pas un objet, `ident` absent ou différent du nôtre, `occupied` absent ou qui n'est pas un booléen (`"true"`, `1`, `null`...). `color` n'est pas lu : la couleur se déduit de `occupied`.
+- **État** : `louee` (dernière commande valide) et `presence` (lumière). `occupée = louée OU présence` est publié dans `piscine.occupied` et donne la couleur de la bande. À chaque changement, la bande change aussitôt (même depuis le callback MQTT, donc même sans capteur de température) et `mqtt_reporting_send_soon()` publie le statut sans attendre la période.
+- Le broker reste vide par défaut dans `config.h` (voir [Carte des piscines](#carte-des-piscines-tp-géolocalisation)) : il se saisit dans la page de l'ESP, après chaque redémarrage.
+
+### Côté Node-RED : client et liens
+
+Ajouts à l'onglet **Swimming Pools** :
+
+| Nœud | Rôle |
+| --- | --- |
+| `WaterBnB Client Identification` (`ui_form`, topic `clientform`) | formulaire « Client ID » (obligatoire) au-dessus de la carte |
+| `Callback du formulaire d'identification` | `flow.set("clientid", ...)` (espaces retirés, 64 caractères maximum), puis demande à `json adapt` de redessiner toutes les piscines |
+| `uca/iot/piscine/+/cmd` (`mqtt in`, QoS 1) → `Lecture commande WaterBnB` | **seul** nœud qui lit le message de commande ; vérifie que l'ident du message est celui du topic et que `occupied` est un booléen ; un message vide (retained effacé) fait oublier la commande |
+| `json adapt` | garde le dernier statut et la dernière commande de chaque piscine (contexte du flow) ; **occupée = statut de l'ESP OU dernière commande** ; construit le marqueur et son lien |
+| `GET /open (test)`, `GET /close (test)` → `Fausses routes WaterBnB (JSON)` | fausses routes pour tester les liens sans Internet : même format JSON que le serveur, mais **aucune publication MQTT** (la piscine ne change pas d'état) |
+
+Lien du marqueur (propriété `weblink` de `node-red-contrib-web-worldmap` 5.9.2, version fixée dans le `Dockerfile`) :
+
+| Situation | Marqueur |
+| --- | --- |
+| Aucun client saisi | pas de lien ; ligne `WaterBnB : identifiez-vous ...` |
+| Piscine libre | « Louer P_... (client ...) » → `<WATERBNB_URL>/open?idu=<client>&idswp=<piscine>` |
+| Piscine occupée | « Partir de P_... (client ...) » → `<WATERBNB_URL>/close?idu=...&idswp=...` |
+
+- Les liens changent dès que le client ou l'état change, sans attendre le prochain statut ; ils s'ouvrent dans un nouvel onglet. Pour voir le nouveau lien, fermer puis rouvrir la fenêtre du marqueur.
+- Les paramètres sont encodés avec `encodeURIComponent` ; les textes affichés sont échappés (HTML).
+- Le broker est public : les ident qui contiennent autre chose que des lettres, chiffres, `_` ou `-` sont ignorés, et au plus 200 piscines sont gardées en mémoire.
+- La ligne `WaterBnB` est toujours envoyée : la carte garde les anciennes propriétés d'un marqueur mis à jour, une propriété absente ne serait pas effacée.
+- Le client est **commun à tous les navigateurs** ouverts sur le tableau de bord (variable du flow, comme dans le sujet) : le dernier formulaire envoyé l'emporte. Il est oublié au redémarrage de Node-RED.
+
+**Adresse du serveur** : variable d'environnement `WATERBNB_URL`, comme `MQTT_BROKER`. Valeur par défaut (`docker-compose.yml`) : `http://localhost:1880`, c'est-à-dire les fausses routes. Pour le vrai serveur :
+
+```bash
+# nodered/.env (local, ignoré par Git)
+MQTT_BROKER=test.mosquitto.org
+WATERBNB_URL=https://<adresse du serveur WaterBnB>
+```
+
+Puis `docker compose up -d` dans `nodered/`.
+
+### Tester avec un partage de connexion iPhone
+
+`test.mosquitto.org` n'est pas joignable depuis le WiFi de l'école (port 1883 bloqué). Avec le partage de connexion d'un iPhone, l'ESP, le Mac et le serveur atteignent tous le broker.
+
+- iPhone : Réglages → Partage de connexion → **Maximiser la compatibilité** (2,4 GHz). Garder l'écran ouvert pendant les tests.
+- ESP : le partage de connexion doit être dans `wifi_secrets.h` ; son IP est en `172.20.10.x` (`"ip"` dans le JSON).
+- Mac : pour ouvrir la page de l'ESP, il faut que le Mac ait une adresse IPv4 sur ce réseau (`ipconfig getifaddr en0` ne doit pas être vide). Avec certains opérateurs, macOS n'utilise que l'IPv6 : Réglages Système → Wi-Fi → Détails… → TCP/IP → Configurer IPv4 **Manuellement** : adresse `172.20.10.13` (différente de celle de l'ESP), masque `255.255.255.240`, routeur `172.20.10.1`. Remettre « Via DHCP » après les tests.
+- MQTT n'a pas besoin que l'ESP et le Mac soient sur le même réseau : chacun se connecte au broker. Seule la page de l'ESP demande le même réseau.
+
 ## Validateur JSON
 
 Le dossier `validator/` vérifie qu'un fichier JSON respecte le modèle du cours, avec la bibliothèque [Ajv](https://ajv.js.org/) et le schéma `schema.json`.
@@ -631,9 +781,9 @@ cd nodered
 docker compose up -d --build
 ```
 
-L'image (`nodered/Dockerfile`) ajoute à Node-RED les palettes `node-red-dashboard`, `node-red-contrib-ui-led` et `node-red-contrib-web-worldmap` (carte des piscines). Le flow est lu depuis `nodered/data/flows.json` ; il a deux onglets : **ESP32** (statut de notre objet) et **Swimming Pools** (carte). Accès : <http://localhost:1880> (éditeur) et <http://localhost:1880/ui> (tableau de bord, menu ☰ pour passer d'un onglet à l'autre).
+L'image (`nodered/Dockerfile`) ajoute à Node-RED les palettes `node-red-dashboard`, `node-red-contrib-ui-led` et `node-red-contrib-web-worldmap` (carte des piscines, version fixée à 5.9.2 : celle dont la documentation `weblink` a été vérifiée). Le flow est lu depuis `nodered/data/flows.json` ; il a deux onglets : **ESP32** (statut de notre objet) et **Swimming Pools** (carte). Accès : <http://localhost:1880> (éditeur) et <http://localhost:1880/ui> (tableau de bord, menu ☰ pour passer d'un onglet à l'autre).
 
-Le broker MQTT du flow se règle dans `nodered/.env` (`MQTT_BROKER=<adresse>`, voir [Reporting MQTT](#reporting-mqtt-tp-mqtt)) ; sans ce fichier, c'est `test.mosquitto.org`. Après une modification du `Dockerfile` (par exemple après un `git pull`), relancer avec `--build`.
+Le broker MQTT du flow se règle dans `nodered/.env` (`MQTT_BROKER=<adresse>`, voir [Reporting MQTT](#reporting-mqtt-tp-mqtt)) ; sans ce fichier, c'est `test.mosquitto.org`. L'adresse du serveur WaterBnB s'y règle aussi (`WATERBNB_URL`, voir [WaterBnB](#côté-node-red--client-et-liens)). Après une modification du `Dockerfile` (par exemple après un `git pull`), relancer avec `--build`.
 
 > Node-RED ne lit `flows.json` qu'au démarrage. Après un `git pull` qui modifie le flow, lancer `docker compose restart` dans `nodered/` puis recharger l'éditeur **avant** de cliquer sur Déployer, sinon l'ancienne version écrase la nouvelle.
 
@@ -679,7 +829,7 @@ Chaque widget a une taille fixe pour que les cartes d'une même ligne aient la m
 
 L'interface est personnalisée avec deux nœuds `ui_template` :
 
-- **Bannière d'état** : affiche le mode de régulation avec la même couleur que la bande LED (rouge `CLIMATISATION`, orange `REPOS`, vert `CHAUFFAGE`) et une explication ; en cas d'incendie, elle affiche `INCENDIE` en rouge foncé et clignote.
+- **Bannière d'état** : affiche le mode de régulation avec une couleur (rouge `CLIMATISATION`, orange `REPOS`, vert `CHAUFFAGE`) et une explication (la bande LED, elle, montre désormais l'occupation WaterBnB) ; en cas d'incendie, elle affiche `INCENDIE` en rouge foncé et clignote.
 - **Style du tableau de bord** : feuille CSS ajoutée à la page (cadre autour de la grille, fond, barre de titre, cartes arrondies avec ombre, titres des cartes, couleurs de la bannière).
 
 ### Retour vers l'ESP (seuils depuis le dashboard)
@@ -734,6 +884,13 @@ Les changements de flow déployés depuis l'éditeur sont enregistrés dans `nod
 | Ma piscine est toujours rouge | Aucune autre piscine dans le rayon (`"voisines":0`) : elle est hotspot par définition. Agrandir le rayon avec `/set?radius=...`. |
 | `PUT /gps` répond `400 Corps JSON attendu` | Ajouter `-H "Content-Type: application/json"` à la commande `curl`. |
 | `{"erreur":"capteur de temperature non detecte"}` | Vérifier le câblage du DS18B20 et sa résistance de rappel. |
+| La bande reste rouge alors que la piscine n'est pas louée | Présence détectée : `"light"` est sous `SEUIL_OCCUPATION_LUMIERE` (500) ; ou une commande « louée » est gardée par le broker (`mosquitto_sub -h test.mosquitto.org -t uca/iot/piscine/P_22410894/cmd -v -W 5`). |
+| Aucune ligne `Commande WaterBnB` dans le moniteur | L'ESP n'est pas connecté au broker (page de l'ESP : « non connecté », broker vide après un redémarrage, ou `sp` à 0). Ressaisir le broker, attendre `MQTT abonne a .../cmd`. |
+| `Commande WaterBnB ignoree : ...` | Le message ne respecte pas le contrat (voir la raison affichée) : c'est voulu, la couleur ne change pas. |
+| Pas de lien sur le marqueur | Aucun client saisi : remplir « Client ID » puis cliquer sur **SUBMIT** (la touche Entrée ne suffit pas), puis rouvrir le marqueur. |
+| « Louer » répond `"granted":"NO"` | Lire `reason` : client inconnu du serveur, ESP silencieux depuis plus de 5 minutes, ou piscine occupée (lampe sur le capteur, location en cours). |
+| Le lien mène à `localhost:1880` | `WATERBNB_URL` n'est pas réglé dans `nodered/.env`, ou Node-RED n'a pas été relancé (`docker compose up -d`). Ce sont les fausses routes : elles répondent mais rien ne change. |
+| La page de l'ESP ne s'ouvre pas sur un partage de connexion iPhone | Le Mac n'a pas d'adresse IPv4 (`ipconfig getifaddr en0` vide) : voir [Tester avec un partage de connexion](#tester-avec-un-partage-de-connexion-iphone). |
 | La bande LED ou le ventilateur ne réagit pas | Vérifier GPIO, alimentation, masse commune et étage de commande ; un GPIO ne peut pas fournir le courant d'un moteur ou d'une bande. |
 
 ## Collaboration avec GitHub
