@@ -674,6 +674,36 @@ Le sujet (`IoTapp.pdf`, partie 4) : un client choisit une piscine sur la carte N
 
 Répartition : le serveur Flask, MongoDB Atlas et l'hébergement sont dans le dépôt d'Olesea (`WaterBnB_22410894`) ; l'ESP et Node-RED sont dans ce dépôt.
 
+Vue d'ensemble :
+
+```mermaid
+flowchart TB
+    NR["Node-RED<br/>carte, formulaire, liens"]
+    SRV["Serveur Flask<br/>/open, /close"]
+    MQ["Broker MQTT<br/>test.mosquitto.org"]
+    ESP["ESP32 P_22410894<br/>bande LED rouge / vert"]
+    DB["MongoDB Atlas<br/>demandes et factures"]
+    CH["MongoDB Charts<br/>dashboard public"]
+
+    NR -- "Louer / Partir" --> SRV
+    SRV -- "cmd (retained)" --> MQ
+    MQ -- "statuts" --> SRV
+    MQ -- "cmd" --> ESP
+    ESP -- "statut" --> MQ
+    MQ -- "statuts + cmd" --> NR
+    SRV -- "enregistre" --> DB
+    DB --> CH
+
+    classDef moi fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef olesea fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef neutre fill:#EFEFEF,stroke:#5E5E5E,color:#444444
+    class NR,ESP,CH moi
+    class SRV,DB olesea
+    class MQ neutre
+```
+
+Détail d'une location :
+
 ```text
 client ──clic « Louer »──▶ GET <WATERBNB_URL>/open?idu=<client>&idswp=<piscine>
                                │  {"idu","idswp","granted":"YES"|"NO","reason"}
