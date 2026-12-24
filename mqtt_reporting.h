@@ -17,7 +17,8 @@
 // publications) : payload n'est PAS termine par '\0', utiliser length.
 typedef void (*MqttMessageHandler)(const char* topic, const char* payload, unsigned int length);
 
-// Valeurs de config.h (reporting inactif tant que sp vaut 0 ou qu'aucun broker n'est choisi)
+// Reprend la cible gardee en flash (NVS) par le dernier formulaire accepte, sinon
+// les valeurs de config.h (reporting inactif tant que sp vaut 0 ou qu'aucun broker n'est choisi)
 void mqtt_reporting_init();
 
 // L'ESP s'abonne au topic ou il publie (pour connaitre les autres piscines) :
@@ -32,7 +33,8 @@ bool mqtt_reporting_subscribe_extra(const char* topic);
 // Nouvelle cible. Retourne false sans rien changer si un champ est invalide
 // (broker : nom ou IP sans espace ; port : 1 a 65535 ; topic : sans + ni # ;
 // sp : secondes, 0 = arret). Peut etre appelee depuis un handler HTTP :
-// la reconnexion au nouveau broker est faite plus tard par mqtt_reporting_loop().
+// la reconnexion au nouveau broker et l'enregistrement en flash sont faits plus
+// tard par mqtt_reporting_loop().
 bool mqtt_reporting_set_target(const String& broker, long port, const String& topic, long sp);
 
 String mqtt_reporting_broker();

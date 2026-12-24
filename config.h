@@ -101,6 +101,10 @@
 // sans Internet) ferait bloquer loop() plusieurs secondes a chaque essai de connexion
 // (DNS + TCP, toutes les MQTT_RECONNECT_PERIOD ms) et ralentirait la regulation.
 // Saisir le broker dans le formulaire « Reporting MQTT » : topic et periode sont deja prets.
+// La cible acceptee par le formulaire est gardee en flash (NVS) et reprise au demarrage :
+// ces valeurs ne servent donc que tant que le formulaire n'a jamais ete envoye.
+// Pour couper le reporting (ex. WiFi de l'ecole sans acces au port 1883) : sp = 0
+// dans le formulaire, c'est garde aussi.
 #define MQTT_BROKER           ""
 #define MQTT_PORT             1883
 #define MQTT_TOPIC            "uca/iot/piscine"
@@ -110,5 +114,6 @@
 #define MQTT_BUFFER_SIZE      1024      // octets : message MQTT complet (en-tete + topic + JSON ~450 o)
 #define MQTT_RECONNECT_PERIOD 5000      // ms entre deux essais de connexion au broker
 #define MQTT_MIN_SEND_INTERVAL 2000     // ms minimum entre deux publications anticipees (hotspot ou occupation qui change)
+#define MQTT_NVS_NAMESPACE    "mqtt"    // espace de la memoire NVS ou la cible MQTT est gardee (15 caracteres max)
 
 #endif

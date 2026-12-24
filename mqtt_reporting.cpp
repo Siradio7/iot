@@ -4,6 +4,7 @@
 
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <Preferences.h>
 
 static WiFiClient espClient;              // lien TCP utilise par le client MQTT
 static PubSubClient mqttclient(espClient);
@@ -14,7 +15,8 @@ static char pendingBroker[MQTT_BROKER_MAX] = MQTT_BROKER;
 static int pendingPort = MQTT_PORT;
 static char pendingTopic[MQTT_TOPIC_MAX] = MQTT_TOPIC;
 static int pendingPeriod = MQTT_SP;
-static bool targetChanged = true;         // applique la cible de config.h au premier tour
+static bool targetChanged = true;         // applique la cible de depart au premier tour
+static bool targetToSave = false;         // cible venue du formulaire : a garder en flash
 
 // ...et cible utilisee par loop(). setServer() garde le POINTEUR vers le nom du
 // broker sans copier la chaine : activeBroker doit donc rester valide (statique).
@@ -86,12 +88,66 @@ bool mqtt_reporting_subscribe_extra(const char* topic) {
     return true;
 }
 
+// Cible gardee en flash (NVS) : elle survit au redemarrage, au televersement du
+// programme et a "Upload LittleFS". Ecrite uniquement depuis loop().
+static void save_target(const char* broker, int port, const char* topic, int sp) {
+    Preferences prefs;
+
+    if (!prefs.begin(MQTT_NVS_NAMESPACE, false)) {
+        Serial.println("Reporting MQTT : memoire NVS inaccessible, cible non enregistree");
+        return;
+    }
+
+    bool ok = prefs.putString("broker", broker) > 0
+              && prefs.putInt("port", port) > 0
+              && prefs.putString("topic", topic) > 0
+              && prefs.putInt("sp", sp) > 0;
+    prefs.end();
+
+    Serial.println(ok ? "Reporting MQTT : cible enregistree en flash"
+                      : "Reporting MQTT : enregistrement en flash incomplet");
+}
+
+// Reprend la cible gardee en flash, si elle existe et reste valide. Sinon, on
+// garde les valeurs de config.h (MQTT_BROKER vide : pas de reporting).
+static void load_target() {
+    Preferences prefs;
+
+    // Lecture seule : echoue (sans danger) si le formulaire n'a jamais ete envoye
+    if (!prefs.begin(MQTT_NVS_NAMESPACE, true)) {
+        Serial.println("Reporting MQTT : aucune cible en flash, valeurs de config.h");
+        return;
+    }
+
+    String broker = prefs.getString("broker", "");
+    long port = prefs.getInt("port", -1);
+    String topic = prefs.getString("topic", "");
+    long sp = prefs.getInt("sp", -1);
+    prefs.end();
+
+    if (!valid_broker(broker) || !valid_topic(topic) || port < 1 || port > 65535 || sp < 0) {
+        Serial.println("Reporting MQTT : cible en flash invalide, valeurs de config.h");
+        return;
+    }
+
+    portENTER_CRITICAL(&targetMux);
+    strlcpy(pendingBroker, broker.c_str(), sizeof(pendingBroker));
+    pendingPort = (int)port;
+    strlcpy(pendingTopic, topic.c_str(), sizeof(pendingTopic));
+    pendingPeriod = (int)sp;
+    targetChanged = true;
+    portEXIT_CRITICAL(&targetMux);
+
+    Serial.printf("Reporting MQTT : cible lue en flash (%s:%ld, sp %ld s)\n", broker.c_str(), port, sp);
+}
+
 void mqtt_reporting_init() {
     // Le statut JSON fait ~450 octets : bien plus que les 256 octets par defaut
     // de PubSubClient (en-tete et topic compris). Sans ceci, publish() echoue.
     mqttclient.setBufferSize(MQTT_BUFFER_SIZE);   // vaut aussi pour les messages recus
     mqttclient.setCallback(on_mqtt_message);
     lastSend = millis();
+    load_target();
 }
 
 bool mqtt_reporting_set_target(const String& broker, long port, const String& topic, long sp) {
@@ -106,6 +162,7 @@ bool mqtt_reporting_set_target(const String& broker, long port, const String& to
     strlcpy(pendingTopic, topic.c_str(), sizeof(pendingTopic));
     pendingPeriod = (int)sp;
     targetChanged = true;
+    targetToSave = true;
     portEXIT_CRITICAL(&targetMux);
 
     return true;
@@ -143,6 +200,7 @@ bool mqtt_reporting_connected() {
 static void apply_new_target() {
     portENTER_CRITICAL(&targetMux);
     bool changed = targetChanged;
+    bool save = targetToSave;
 
     if (changed) {
         strlcpy(activeBroker, pendingBroker, sizeof(activeBroker));
@@ -150,11 +208,17 @@ static void apply_new_target() {
         strlcpy(activeTopic, pendingTopic, sizeof(activeTopic));
         activePeriod = pendingPeriod;
         targetChanged = false;
+        targetToSave = false;
     }
     portEXIT_CRITICAL(&targetMux);
 
     if (!changed) {
         return;
+    }
+
+    // Ecriture en flash hors section critique (elle prend quelques millisecondes)
+    if (save) {
+        save_target(activeBroker, activePort, activeTopic, activePeriod);
     }
 
     if (mqttclient.connected()) {

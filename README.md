@@ -66,7 +66,7 @@ Prérequis : Arduino IDE 2 avec le support ESP32 et les bibliothèques (voir [Pr
 
 Le terminal du bridge doit afficher `ESP32 connecté`, puis `Node-RED connecté`, puis une ligne `ESP32 → {"status":...}` par seconde. Le tableau de bord se remplit en quelques secondes.
 
-**Carte des piscines (MQTT)** : ouvrir la page de l'ESP (`http://<IP_ESP>/`, IP affichée au démarrage dans le moniteur série), saisir le broker dans le formulaire « Reporting MQTT » (aucun broker par défaut), puis ouvrir l'onglet « Tab of Swimming Pools » du tableau de bord (menu ☰). Le détail est dans le [guide de test, partie 8](#8-piscines--carte-position-hotspot-anti-triche-tp-géolocalisation).
+**Carte des piscines (MQTT)** : ouvrir la page de l'ESP (`http://<IP_ESP>/`, IP affichée au démarrage dans le moniteur série), saisir le broker dans le formulaire « Reporting MQTT » (aucun broker par défaut ; il est ensuite gardé en flash), puis ouvrir l'onglet « Tab of Swimming Pools » du tableau de bord (menu ☰). Le détail est dans le [guide de test, partie 8](#8-piscines--carte-position-hotspot-anti-triche-tp-géolocalisation).
 
 **WaterBnB** : dans l'onglet des piscines, saisir son identifiant client dans le formulaire au-dessus de la carte, cliquer sur **SUBMIT**, puis sur le lien « Louer » du marqueur. Voir le [guide de test, partie 9](#9-waterbnb--location-dune-piscine).
 
@@ -174,7 +174,7 @@ Préparation :
 - Mac et ESP sur un réseau d'où le broker est joignable (en salle, WiFi `IOT` et broker de l'enseignant ; avec Internet, `test.mosquitto.org`) ;
 - page de l'ESP envoyée par **Upload LittleFS** puis firmware téléversé (voir [Démarrage rapide](#démarrage-rapide-macos)) ;
 - `MQTT_BROKER` réglé dans `nodered/.env`, puis `docker compose up -d` dans `nodered/` (indispensable après chaque modification de `.env`) ;
-- broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP (aucun broker par défaut ; à refaire après chaque redémarrage de l'ESP) ;
+- broker saisi dans le formulaire « Reporting MQTT » de la page de l'ESP (aucun broker par défaut ; ensuite gardé en flash, voir [Reporting MQTT](#reporting-mqtt-tp-mqtt)) ;
 - pour le serveur anti-triche : environnement Python créé une fois (voir [Surveillance anti-triche](#surveillance-anti-triche-du-hotspot)).
 
 | Test | Attendu |
@@ -208,7 +208,7 @@ Préparation (en plus de la partie 8) :
 | `mosquitto_pub -h test.mosquitto.org -t uca/iot/piscine/P_22410894/cmd -r -q 1 -m '{"ident":"P_22410894","occupied":true,"color":"red"}'` | `Commande WaterBnB : louee`, `Piscine OCCUPEE (louee : oui, ...)`, bande **rouge** aussitôt ; `piscine.occupied` à `true` dans le statut publié environ 2 s après |
 | Même commande avec `"occupied":false,"color":"green"` | `Commande WaterBnB : libre`, bande **verte** |
 | Messages invalides, **sans `-r`** : `'{"ident":"P_22410894","occupied":"yes"}'`, `'pas du json'`, `'{"ident":"P_99999999","occupied":true}'`, `-n` (vide) | `Commande WaterBnB ignoree : ...` (raison), couleur inchangée, pas de redémarrage (`uptime` continue) |
-| Commande « louée » avec `-r`, bouton **EN**, puis broker ressaisi | bande verte au démarrage, puis **rouge** toute seule : le broker renvoie le dernier message gardé |
+| Commande « louée » avec `-r`, puis bouton **EN** | bande verte au démarrage, puis **rouge** toute seule : le broker renvoie le dernier message gardé |
 | Capteur de température débranché, puis commandes louée / libre | `{"erreur":"capteur de temperature non detecte"}`, mais la bande suit quand même les commandes |
 | Lampe collée au capteur de lumière, piscine libre | `Piscine OCCUPEE (louee : non, presence : oui)`, bande **rouge** ; lampe retirée : **verte** |
 | Fin des tests : `mosquitto_pub -h test.mosquitto.org -t uca/iot/piscine/P_22410894/cmd -r -n` | le broker ne garde plus de commande (`mosquitto_sub ... -W 5` n'affiche rien) |
@@ -325,7 +325,7 @@ Le capteur de luminosité est **inversé** : plus de lumière donne une valeur A
 | `littlefs_utils` | Montage de LittleFS et liste des fichiers présents (fonction `listDir` de l'exemple Espressif). |
 | `http_server` | Serveur ESPAsyncWebServer : `GET /`, `POST /target`, `POST /targetmqtt`, `GET /value`, `GET /set`, `PUT /gps`, `GET /location/value`. Les handlers ne lisent jamais un capteur : ils renvoient la dernière mesure mémorisée par `loop()`. |
 | `reporting` | Cible du reporting (ip, port, période) et envoi du `POST /esp?mac=...` depuis `loop()`. |
-| `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), connexion au broker et publication du statut depuis `loop()`. S'abonne, à chaque (re)connexion, au topic de publication et à un topic supplémentaire (la commande WaterBnB). |
+| `mqtt_reporting` | Client MQTT (PubSubClient) : cible du reporting (broker, port, topic, période), cible gardée en flash (NVS) et reprise au démarrage, connexion au broker et publication du statut depuis `loop()`. S'abonne, à chaque (re)connexion, au topic de publication et à un topic supplémentaire (la commande WaterBnB). |
 | `location` | Latitude et longitude de la piscine : valeurs de `config.h` au démarrage, modifiables par `PUT /gps`, lues par le JSON, le hotspot et `GET /location/value?gps`. |
 | `hotspot` | Mémorise la dernière température et la position des autres piscines reçues sur le topic MQTT et décide si la nôtre est un hotspot (distance de Haversine, rayon réglable). Indépendant d'Arduino : testable sur ordinateur. |
 | `manual_control` | Forçage `on` / `off` / `auto` du chauffage et de la climatisation. |
@@ -500,7 +500,7 @@ docker run -d --name broker -p 1883:1883 eclipse-mosquitto mosquitto -c /mosquit
 
 Configuration (équivalent macOS de `/etc/mosquitto/` du TP) : `/opt/homebrew/etc/mosquitto/mosquitto.conf` (persistance, logs, `include_dir`) et `/opt/homebrew/etc/mosquitto/conf.d/gm.conf` (`listener 1883` sur toutes les interfaces, `allow_anonymous true`). Après une modification : `brew services restart mosquitto`.
 
-**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : aucun broker (reporting MQTT inactif), 1883, `uca/iot/piscine`, 10 s ; ce qui est saisi dans le formulaire n'est pas sauvegardé (retour à `config.h` au redémarrage). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs). À chaque (re)connexion, l'ESP s'abonne aussi au topic de commande WaterBnB `uca/iot/piscine/P_22410894/cmd` (voir [WaterBnB](#côté-esp--commande-du-serveur)). L'ESP ne se connecte que si `sp` est supérieur à 0 : avec `sp = 0`, il ne reçoit donc pas non plus les commandes.
+**Côté ESP.** Formulaire « Reporting MQTT » de la page d'administration (`POST /targetmqtt`) : `broker` (nom ou adresse IP ; pour un broker sur le Mac, **l'adresse IP du Mac**, jamais `localhost`), `port` (1883), `topic`, `sp` (période en secondes, `0` = arrêt). Valeurs au démarrage dans `config.h` : aucun broker (reporting MQTT inactif), 1883, `uca/iot/piscine`, 10 s ; la cible acceptée par le formulaire est **gardée en flash** (mémoire NVS de l'ESP32, bibliothèque `Preferences`, espace `mqtt`) et reprise au démarrage (`Reporting MQTT : cible lue en flash` dans le moniteur série) ; `config.h` ne sert que tant que le formulaire n'a jamais été envoyé. La NVS n'est effacée ni par **Téléverser** ni par « Upload LittleFS ». Pour couper le reporting durablement (par exemple sur un WiFi où le broker est injoignable), envoyer le formulaire avec `sp = 0` : c'est gardé aussi. Pour revenir aux valeurs de `config.h` : Tools → Erase All Flash Before Sketch Upload → Enabled, téléverser, puis remettre Disabled (cela efface aussi LittleFS : refaire « Upload LittleFS »). Le handler ne fait que mémoriser la cible ; `loop()` se (re)connecte au broker (un essai toutes les 5 s), fait tourner le client (`mqttclient.loop()` à chaque tour) et publie le statut JSON, le même que pour le reporting HTTP (le schéma du validateur interdit d'ajouter des champs). À chaque (re)connexion, l'ESP s'abonne aussi au topic de commande WaterBnB `uca/iot/piscine/P_22410894/cmd` (voir [WaterBnB](#côté-esp--commande-du-serveur)). L'ESP ne se connecte que si `sp` est supérieur à 0 : avec `sp = 0`, il ne reçoit donc pas non plus les commandes.
 
 Points d'attention :
 
@@ -584,7 +584,7 @@ Pour WaterBnB, notre `json adapt` ajoute au marqueur le lien « Louer » ou « P
 
 Sans la section `piscine`, `json adapt` s'arrête sur une erreur et **aucun marqueur n'apparaît**.
 
-Au démarrage, `config.h` ne donne **aucun broker** (le topic `uca/iot/piscine` et la période de 10 s sont prêts) : l'ESP ne publie rien tant que le broker n'est pas saisi dans le formulaire « Reporting MQTT » de la page (en salle, l'adresse du broker de l'enseignant). Un broker par défaut injoignable, comme `test.mosquitto.org` sur le WiFi `IOT` sans Internet, ferait bloquer `loop()` plusieurs secondes à chaque essai de connexion (toutes les 5 s) et ralentirait la régulation. Quand le hotspot ou l'occupation change, ou après un `PUT /gps`, l'ESP publie aussitôt (au plus une publication anticipée toutes les 2 s) : le marqueur change de couleur ou de place sans attendre la période.
+Au démarrage, `config.h` ne donne **aucun broker** (le topic `uca/iot/piscine` et la période de 10 s sont prêts) : l'ESP ne publie rien tant que le broker n'est pas saisi dans le formulaire « Reporting MQTT » de la page (en salle, l'adresse du broker de l'enseignant). Une fois saisi, il est gardé en flash et repris à chaque démarrage. Un broker injoignable, comme `test.mosquitto.org` sur le WiFi `IOT` sans Internet, ferait bloquer `loop()` plusieurs secondes à chaque essai de connexion (toutes les 5 s) et ralentirait la régulation. Quand le hotspot ou l'occupation change, ou après un `PUT /gps`, l'ESP publie aussitôt (au plus une publication anticipée toutes les 2 s) : le marqueur change de couleur ou de place sans attendre la période.
 
 ### Position de la piscine (API)
 
@@ -734,7 +734,7 @@ Conditions d'accès vérifiées par le serveur : client connu (nom exact ou num�
 - **Tri des messages** (`on_mqtt_message` dans `iot.ino`) : un message du topic de commande va à la lecture de la commande ; tout autre message (statut d'une piscine) va au calcul du hotspot. Une commande n'est jamais prise pour un statut, et inversement.
 - **Lecture** (`waterbnb_cmd.cpp`, le **seul** fichier à modifier si le prof impose un autre « standard » JSON) : ArduinoJson avec la longueur du payload (il n'est pas terminé par `'\0'`). Sont ignorés sans planter : message vide, JSON invalide ou qui n'est pas un objet, `ident` absent ou différent du nôtre, `occupied` absent ou qui n'est pas un booléen (`"true"`, `1`, `null`...). `color` n'est pas lu : la couleur se déduit de `occupied`.
 - **État** : `louee` (dernière commande valide) et `presence` (lumière). `occupée = louée OU présence` est publié dans `piscine.occupied` et donne la couleur de la bande. À chaque changement, la bande change aussitôt (même depuis le callback MQTT, donc même sans capteur de température) et `mqtt_reporting_send_soon()` publie le statut sans attendre la période.
-- Le broker reste vide par défaut dans `config.h` (voir [Carte des piscines](#carte-des-piscines-tp-géolocalisation)) : il se saisit dans la page de l'ESP, après chaque redémarrage.
+- Le broker reste vide par défaut dans `config.h` (voir [Carte des piscines](#carte-des-piscines-tp-géolocalisation)) : il se saisit une fois dans la page de l'ESP, puis il est gardé en flash (voir [Reporting MQTT](#reporting-mqtt-tp-mqtt)).
 
 ### Côté Node-RED : client et liens
 
@@ -925,7 +925,7 @@ Les changements de flow déployés depuis l'éditeur sont enregistrés dans `nod
 | L'éditeur Node-RED montre un ancien flow | Après un `git pull`, `docker compose restart` dans `nodered/` puis recharger la page. |
 | La détection incendie ne se déclenche pas | Il faut une lumière forte **et** une température moyenne > 28 °C en même temps ; en plein soleil, tester à l'ombre. Ajuster `VARIATION_LUMIERE_FEU` et `SEUIL_FEU_TEMPERATURE` dans `config.h` si besoin. |
 | Ma piscine n'apparaît pas sur la carte | L'ESP publie-t-il ? Moniteur série : `MQTT connecte a ...` puis `Reporting MQTT : ... octets publies`. Sinon, corriger broker / topic dans le formulaire « Reporting MQTT ». Node-RED est-il connecté au même broker (`MQTT_BROKER` dans `nodered/.env`, puis `docker compose up -d`) ? |
-| `MQTT : connexion a ... impossible`, ou Node-RED `Connection failed to broker` | Le réseau de l'université bloque le port 1883 et le WiFi `IOT` n'a pas Internet : `test.mosquitto.org` n'est joignable que depuis un partage de connexion. En salle, utiliser le broker de l'enseignant. |
+| `MQTT : connexion a ... impossible`, ou Node-RED `Connection failed to broker` | Le réseau de l'université bloque le port 1883 et le WiFi `IOT` n'a pas Internet : `test.mosquitto.org` n'est joignable que depuis un partage de connexion. En salle, utiliser le broker de l'enseignant. Le broker étant gardé en flash, l'ESP réessaie au démarrage : sur un réseau sans accès au broker, envoyer le formulaire avec `sp = 0` ou un autre broker. |
 | `/value?hotspot` donne `"connues":0` | L'ESP ne reçoit aucune piscine : il n'est pas connecté au broker, ou pas sur le topic `uca/iot/piscine`. |
 | Ma piscine est toujours rouge | Aucune autre piscine dans le rayon (`"voisines":0`) : elle est hotspot par définition. Agrandir le rayon avec `/set?radius=...`. |
 | `PUT /gps` répond `400 Corps JSON attendu` | Ajouter `-H "Content-Type: application/json"` à la commande `curl`. |
